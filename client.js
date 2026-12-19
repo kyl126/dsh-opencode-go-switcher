@@ -8,10 +8,20 @@ window.__ModuleLoader__.load({
     const SETTINGS_NS = 'llm-pi-ai';
     const PROVIDER_ID = 'opencode-go';
     const ACTIVE_REF_PATH = ['providers', PROVIDER_ID, 'apiKeyEnv'];
-    const KEY_REFS = ['OPENCODE_GO_API_KEY', 'OPENCODE_GO_API_KEY_2', 'OPENCODE_GO_API_KEY_3'];
+    const KEY_REFS = [
+      'OPENCODE_GO_API_KEY',
+      'OPENCODE_GO_API_KEY_2',
+      'OPENCODE_GO_API_KEY_3',
+      'OPENCODE_GO_API_KEY_4',
+      'OPENCODE_GO_API_KEY_5',
+      'OPENCODE_GO_API_KEY_6',
+    ];
+    const BASE_REFS = KEY_REFS.slice(0, 3);
     const WINDOWS = ['rolling', 'weekly', 'monthly'];
     const USAGE_ROUTE = '/opencode-go-usage';
     const POLL_INTERVAL_MS = 30_000;
+    const LABEL_STORAGE_KEY = 'opencode-go-switcher:labels';
+    const MAX_LABEL_LENGTH = 32;
 
     const MESSAGES = {
       en: {
@@ -27,6 +37,7 @@ window.__ModuleLoader__.load({
         updated: 'Updated {time}',
         notUpdated: 'Not updated yet',
         remaining: '{value}% left',
+        ringAria: 'Remaining {remaining}%, used {used}%',
         unavailable: 'Unavailable',
         resets: 'Resets {time}',
         resetUnknown: 'Reset time unavailable',
@@ -55,6 +66,27 @@ window.__ModuleLoader__.load({
         switchRejected: 'The settings service rejected the change ({code}).',
         settingsConflict: 'Settings changed elsewhere. Refreshed; try again.',
         switched: 'Active key updated.',
+        addKey: 'Add key',
+        addKeyLabel: 'New API key',
+        addKeyPlaceholder: 'Paste the API key',
+        addKeySubmit: 'Add',
+        addKeyCancel: 'Cancel',
+        addingKey: 'Adding…',
+        addedKey: 'Key added to {ref}.',
+        allSlotsFilled: 'All six key slots are configured.',
+        addEmpty: 'Enter an API key.',
+        addNoSlot: 'All six key slots are configured.',
+        addUnavailable: 'Could not check the key slots.',
+        addRejected: 'The credentials service rejected the key.',
+        addFailed: 'Could not add the key.',
+        rename: 'Rename',
+        renameAria: 'Rename {ref}',
+        renameLabel: 'Display name for {ref}',
+        renamePlaceholder: 'Friendlier name (optional)',
+        renameSave: 'Save',
+        renameCancel: 'Cancel',
+        renameReset: 'Reset name',
+        renameResetAria: 'Reset display name for {ref}',
       },
       zh: {
         button: 'OpenCode Go',
@@ -69,6 +101,7 @@ window.__ModuleLoader__.load({
         updated: '更新于 {time}',
         notUpdated: '尚未更新',
         remaining: '剩余 {value}%',
+        ringAria: '剩余 {remaining}%，已用 {used}%',
         unavailable: '不可用',
         resets: '重置时间：{time}',
         resetUnknown: '重置时间不可用',
@@ -97,6 +130,27 @@ window.__ModuleLoader__.load({
         switchRejected: '设置服务拒绝了修改（{code}）。',
         settingsConflict: '设置在别处发生了变化，已重新读取，请重试。',
         switched: 'Key 已切换。',
+        addKey: '添加 Key',
+        addKeyLabel: '新的 API Key',
+        addKeyPlaceholder: '粘贴 API Key',
+        addKeySubmit: '添加',
+        addKeyCancel: '取消',
+        addingKey: '添加中…',
+        addedKey: '已添加 Key：{ref}。',
+        allSlotsFilled: '六个 Key 槽位均已配置。',
+        addEmpty: '请输入 API Key。',
+        addNoSlot: '六个 Key 槽位均已配置。',
+        addUnavailable: '无法检查 Key 槽位。',
+        addRejected: '凭据服务拒绝了该 Key。',
+        addFailed: '添加 Key 失败。',
+        rename: '重命名',
+        renameAria: '重命名 {ref}',
+        renameLabel: '{ref} 的显示名称',
+        renamePlaceholder: '便于区分的名称（可选）',
+        renameSave: '保存',
+        renameCancel: '取消',
+        renameReset: '重置名称',
+        renameResetAria: '重置 {ref} 的显示名称',
       },
     };
 
@@ -104,30 +158,50 @@ window.__ModuleLoader__.load({
 .ogs-root{position:relative;display:inline-flex;align-items:center;font:inherit;color:var(--dsw-alias-label-primary,inherit)}
 .ogs-trigger{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:0 9px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));border-radius:999px;background:transparent;color:var(--dsw-alias-label-secondary,inherit);font:inherit;font-size:12px;line-height:1.2;cursor:pointer}
 .ogs-trigger:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--dsw-alias-label-primary,inherit)}
-.ogs-trigger:focus-visible,.ogs-icon-btn:focus-visible,.ogs-switch:focus-visible,.ogs-link-btn:focus-visible{outline:2px solid var(--dsw-focus-ring-color,#4c8dff);outline-offset:2px}
+.ogs-trigger-label{white-space:nowrap}
+.ogs-trigger:focus-visible,.ogs-icon-btn:focus-visible,.ogs-switch:focus-visible,.ogs-link-btn:focus-visible,.ogs-add-btn:focus-visible,.ogs-text-btn:focus-visible,.ogs-input:focus-visible{outline:2px solid var(--dsw-focus-ring-color,#4c8dff);outline-offset:2px}
 .ogs-trigger-mark{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;background:var(--dsw-alias-brand-primary,#4d6bfe);color:#fff;font-size:10px;font-weight:700;line-height:1}
 .ogs-panel{position:fixed;left:12px;bottom:104px;z-index:1000;box-sizing:border-box;width:min(360px,calc(100vw - 24px));max-height:min(70vh,calc(100vh - 140px),560px);overflow:auto;padding:12px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));border-radius:var(--dsw-radius-lg,12px);background:var(--dsw-alias-bg-layer-2,#25262a);color:var(--dsw-alias-label-primary,#ececec);box-shadow:0 12px 32px rgba(0,0,0,.35);font-size:12px;line-height:1.4}
 .ogs-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:8px}
 .ogs-head-text{min-width:0}
 .ogs-title{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary,inherit)}
 .ogs-sub{margin-top:2px;color:var(--dsw-alias-label-tertiary,inherit);font-size:11px;word-break:break-all}
-.ogs-icon-btn,.ogs-link-btn{font:inherit;color:var(--dsw-alias-label-secondary,inherit);background:transparent;border:1px solid transparent;border-radius:var(--dsw-radius-sm,6px);cursor:pointer}
+.ogs-icon-btn,.ogs-link-btn,.ogs-text-btn{font:inherit;color:var(--dsw-alias-label-secondary,inherit);background:transparent;border:1px solid transparent;border-radius:var(--dsw-radius-sm,6px);cursor:pointer}
 .ogs-icon-btn{flex:none;width:26px;height:26px;font-size:14px}
-.ogs-icon-btn:hover:not(:disabled),.ogs-link-btn:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--dsw-alias-label-primary,inherit)}
+.ogs-icon-btn:hover:not(:disabled),.ogs-link-btn:hover:not(:disabled),.ogs-text-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--dsw-alias-label-primary,inherit)}
+.ogs-text-btn{padding:2px 4px;font-size:11px}
+.ogs-text-btn:disabled,.ogs-add-btn:disabled,.ogs-switch:disabled{opacity:.5;cursor:default}
 .ogs-icon-btn:disabled{opacity:.5;cursor:default}
 .ogs-messages{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
+.ogs-note{color:var(--dsw-alias-label-tertiary,inherit);font-size:11px}
 .ogs-list{display:flex;flex-direction:column;gap:6px}
 .ogs-row{padding:8px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.2));border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-1,rgba(127,127,127,.05))}
 .ogs-row.ogs-row-active{border-color:var(--dsw-alias-brand-primary,#4d6bfe)}
-.ogs-row-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ogs-row-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.ogs-row-title{display:flex;flex-direction:column;min-width:0;gap:1px}
+.ogs-label{min-width:0;overflow-wrap:anywhere;color:var(--dsw-alias-label-primary,inherit);font-size:12px;font-weight:600}
+.ogs-row-actions{display:flex;align-items:center;gap:4px;flex:none;flex-wrap:wrap;justify-content:flex-end}
 .ogs-ref{min-width:0;overflow-wrap:anywhere;color:var(--dsw-alias-label-primary,inherit);font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Consolas,monospace);font-size:11px}
+.ogs-ref.ogs-ref-secondary{color:var(--dsw-alias-label-tertiary,inherit);font-size:10px}
+.ogs-rename-form,.ogs-add-form{display:flex;flex-direction:column;gap:6px;margin-top:6px}
+.ogs-add{margin-top:10px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.2))}
+.ogs-input{box-sizing:border-box;width:100%;min-height:26px;padding:3px 6px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));border-radius:var(--dsw-radius-sm,6px);background:var(--dsw-alias-bg-layer-1,rgba(127,127,127,.05));color:var(--dsw-alias-label-primary,inherit);font:inherit;font-size:12px}
+.ogs-form-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.ogs-add-btn{flex:none;min-height:24px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-secondary,inherit);font:inherit;font-size:11px;cursor:pointer}
+.ogs-add-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--dsw-alias-label-primary,inherit)}
 .ogs-switch{flex:none;min-height:24px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-secondary,inherit);font:inherit;font-size:11px;cursor:pointer}
 .ogs-switch:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--dsw-alias-label-primary,inherit)}
 .ogs-switch:disabled{opacity:.55;cursor:default}
 .ogs-switch.ogs-switch-active{border-color:var(--dsw-alias-brand-primary,#4d6bfe);color:var(--dsw-alias-brand-primary,#4d6bfe);opacity:1}
 .ogs-quotas{display:flex;flex-direction:column;gap:3px;margin-top:6px}
-.ogs-quota{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.ogs-quota{display:flex;align-items:center;flex-wrap:wrap;gap:2px 8px}
 .ogs-quota-name{color:var(--dsw-alias-label-tertiary,inherit);font-size:11px}
+.ogs-quota-meter{display:inline-flex;align-items:center;gap:5px;margin-left:auto}
+.ogs-ring{flex:none;width:18px;height:18px}
+.ogs-ring circle{fill:none;stroke-width:6}
+.ogs-ring-track{stroke:var(--dsw-alias-border-l2,rgba(127,127,127,.25))}
+.ogs-ring-used{stroke:var(--dsw-alias-state-error-primary,#e05252)}
+.ogs-ring-free{stroke:var(--dsw-alias-state-success-primary,#2e9e6a)}
 .ogs-quota-value{color:var(--dsw-alias-label-primary,inherit);font-variant-numeric:tabular-nums;font-weight:600}
 .ogs-quota-reset{color:var(--dsw-alias-label-tertiary,inherit);font-size:10px}
 .ogs-muted,.ogs-updated{color:var(--dsw-alias-label-tertiary,inherit);font-size:11px}
@@ -140,6 +214,163 @@ window.__ModuleLoader__.load({
 
     function isRecord(value) {
       return typeof value === 'object' && value !== null && !Array.isArray(value);
+    }
+
+    function finiteNumber(value, fallback) {
+      return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+    }
+
+    /**
+     * Trim, collapse whitespace/control characters and cap a non-secret display
+     * label. Returns null when nothing meaningful remains (reset to the ref).
+     */
+    function normalizeLabel(value) {
+      if (typeof value !== 'string') return null;
+      const cleaned = value
+        .replace(/[\u0000-\u001f\u007f]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleaned.length === 0) return null;
+      return cleaned.slice(0, MAX_LABEL_LENGTH).trim();
+    }
+
+    function sanitizeStoredLabels(raw) {
+      if (!isRecord(raw)) return {};
+      const labels = {};
+      for (const ref of KEY_REFS) {
+        const label = normalizeLabel(raw[ref]);
+        if (label !== null) labels[ref] = label;
+      }
+      return labels;
+    }
+
+    function readStoredLabels(raw) {
+      if (typeof raw !== 'string' || raw.length === 0) return {};
+      try {
+        return sanitizeStoredLabels(JSON.parse(raw));
+      } catch {
+        return {};
+      }
+    }
+
+    function defaultLabelStorage() {
+      try {
+        return typeof globalThis !== 'undefined' && globalThis.localStorage
+          ? globalThis.localStorage
+          : null;
+      } catch {
+        return null;
+      }
+    }
+
+    /**
+     * Non-secret label persistence: namespaced localStorage when available,
+     * otherwise (or after any storage failure) an in-memory fallback.
+     */
+    function createLabelStore(storage = defaultLabelStorage()) {
+      const usable = isRecord(storage)
+        && typeof storage.getItem === 'function'
+        && typeof storage.setItem === 'function';
+      let memory = {};
+      let storageBroken = false;
+
+      return {
+        load() {
+          if (!usable || storageBroken) return { ...memory };
+          try {
+            memory = readStoredLabels(storage.getItem(LABEL_STORAGE_KEY));
+          } catch {
+            storageBroken = true;
+          }
+          return { ...memory };
+        },
+        save(labels) {
+          memory = sanitizeStoredLabels(labels);
+          if (!usable || storageBroken) return;
+          try {
+            storage.setItem(LABEL_STORAGE_KEY, JSON.stringify(memory));
+          } catch {
+            storageBroken = true;
+          }
+        },
+      };
+    }
+
+    function loadInitialLabels(labelStore) {
+      try {
+        return sanitizeStoredLabels(labelStore.load());
+      } catch {
+        return {};
+      }
+    }
+
+    /** Read a key input synchronously and clear it before any async work. */
+    function readAndClearInput(input) {
+      if (!isRecord(input) || typeof input.value !== 'string') return '';
+      const value = input.value;
+      try {
+        input.value = '';
+      } catch {
+        // The value was captured; clearing is best effort.
+      }
+      return value;
+    }
+
+    function clearInput(input) {
+      if (!isRecord(input)) return;
+      try {
+        input.value = '';
+      } catch {
+        // Best-effort cleanup of a transient secret field.
+      }
+    }
+
+    /**
+     * Keep only configured/writable flags from a credentials.describe envelope.
+     * A missing or malformed entry is treated as unavailable, never as free.
+     */
+    function parseCredentialDescribe(response) {
+      if (!isRecord(response) || response.ok !== true || !isRecord(response.value)) return null;
+      const slots = {};
+      for (const ref of KEY_REFS) {
+        const info = response.value[ref];
+        slots[ref] = isRecord(info)
+          ? {
+            configured: typeof info.configured === 'boolean' ? info.configured : null,
+            writable: info.writable === true,
+            source: typeof info.source === 'string' ? info.source : undefined,
+          }
+          : null;
+      }
+      return slots;
+    }
+
+    /** Map a failed credentials write to a fixed, non-sensitive message key. */
+    function mapAddError(response) {
+      const code = isRecord(response)
+        && isRecord(response.error)
+        && typeof response.error.code === 'string'
+        ? response.error.code
+        : '';
+      if (code.includes('unavailable') || code === 'gateway/internal' || code === 'gateway/bad-request') {
+        return 'addUnavailable';
+      }
+      return code.length > 0 ? 'addRejected' : 'addFailed';
+    }
+
+    function allSlotsConfigured(state) {
+      if (!isRecord(state) || !isRecord(state.refs)) return false;
+      return KEY_REFS.every((ref) => isRecord(state.refs[ref]) && state.refs[ref].configured !== false);
+    }
+
+    function rowVisible(ref, state) {
+      if (BASE_REFS.includes(ref)) return true;
+      const entry = isRecord(state) && isRecord(state.refs) ? state.refs[ref] : null;
+      if (isRecord(entry) && entry.configured !== false) return true;
+      return isRecord(state)
+        && isRecord(state.settings)
+        && state.settings.status === 'ready'
+        && state.settings.activeRef === ref;
     }
 
     function interpolate(template, params) {
@@ -214,14 +445,31 @@ window.__ModuleLoader__.load({
 
     function computePanelPlacement(triggerRect, viewport, preferredWidth = 360) {
       if (!isRecord(triggerRect) || !isRecord(viewport)) return null;
-      const viewportWidth = typeof viewport.width === 'number' && Number.isFinite(viewport.width) ? viewport.width : 0;
-      const viewportHeight = typeof viewport.height === 'number' && Number.isFinite(viewport.height) ? viewport.height : 0;
+      const viewportWidth = finiteNumber(viewport.width, 0);
+      const viewportHeight = finiteNumber(viewport.height, 0);
       const width = Math.min(preferredWidth, Math.max(160, viewportWidth - 24));
       const maxLeft = Math.max(12, viewportWidth - width - 12);
-      const triggerLeft = typeof triggerRect.left === 'number' && Number.isFinite(triggerRect.left) ? triggerRect.left : 12;
-      const triggerTop = typeof triggerRect.top === 'number' && Number.isFinite(triggerRect.top) ? triggerRect.top : viewportHeight;
-      const left = Math.min(Math.max(triggerLeft, 12), maxLeft);
-      const bottom = Math.max(12, viewportHeight - triggerTop + 8);
+      const maxBottom = Math.max(12, viewportHeight - 12);
+      const triggerLeft = finiteNumber(triggerRect.left, 12);
+      const triggerTop = finiteNumber(triggerRect.top, viewportHeight);
+      const triggerWidth = finiteNumber(triggerRect.width, 0);
+      const triggerHeight = finiteNumber(triggerRect.height, 0);
+      const triggerRight = finiteNumber(triggerRect.right, triggerLeft + triggerWidth);
+
+      // A zero-size rect means layout is not available yet: fall back to the
+      // CSS anchor instead of collapsing the panel against the viewport edge.
+      if (triggerWidth <= 0 && triggerHeight <= 0) {
+        return {
+          left: 12,
+          bottom: Math.round(Math.min(104, maxBottom)),
+          width: Math.round(width),
+        };
+      }
+
+      // Anchor the panel's right edge to the trigger's right edge so it opens
+      // toward the upper-left (top-left) instead of the upper-right.
+      const left = Math.min(Math.max(triggerRight - width, 12), maxLeft);
+      const bottom = Math.min(Math.max(viewportHeight - triggerTop + 8, 12), maxBottom);
       return {
         left: Math.round(left),
         bottom: Math.round(bottom),
@@ -229,15 +477,17 @@ window.__ModuleLoader__.load({
       };
     }
 
-    function mapHostError(error) {
-      switch (error) {
-        case 'Invalid API key':
+    function mapHostError(raw) {
+      const code = isRecord(raw) && typeof raw.errorCode === 'string' ? raw.errorCode : null;
+      switch (code) {
+        case 'invalid_key':
           return 'invalidKey';
-        case 'No Go subscription or access denied':
+        case 'access_denied':
           return 'noSubscription';
-        case 'Upstream request failed':
+        case 'upstream_error':
+        case 'upstream_http':
           return 'upstreamError';
-        case 'Credential resolution failed':
+        case 'credential_error':
           return 'credentialError';
         default:
           return 'keyError';
@@ -281,7 +531,7 @@ window.__ModuleLoader__.load({
       return {
         configured: true,
         ok: false,
-        errorKey: mapHostError(raw.error),
+        errorKey: mapHostError(raw),
         usage: null,
         fetchedAt,
       };
@@ -363,6 +613,12 @@ window.__ModuleLoader__.load({
         switchingRef: null,
         switchError: null,
         notice: null,
+        labels: {},
+        addOpen: false,
+        adding: false,
+        addError: null,
+        addedRef: null,
+        renamingRef: null,
       };
     }
 
@@ -379,8 +635,14 @@ window.__ModuleLoader__.load({
       };
       const visibility = options.visibility || defaultVisibility();
       const now = typeof options.clock === 'function' ? options.clock : () => Date.now();
+      const credentials = options.credentials;
+      const labelStore = options.labels
+        && typeof options.labels.load === 'function'
+        && typeof options.labels.save === 'function'
+        ? options.labels
+        : createLabelStore();
 
-      let state = createInitialState();
+      let state = { ...createInitialState(), labels: loadInitialLabels(labelStore) };
       let disposed = false;
       const listeners = new Set();
       let inFlight = null;
@@ -388,6 +650,7 @@ window.__ModuleLoader__.load({
       let intervalId = null;
       let visibilityUnsubscribe = null;
       let activeAbort = null;
+      let settingsSequence = 0;
 
       function emit() {
         for (const listener of [...listeners]) listener();
@@ -418,6 +681,7 @@ window.__ModuleLoader__.load({
         intervalId = timers.setInterval(() => {
           if (disposed || !state.open || !visibility.isVisible()) return;
           void loadQuotas({ quiet: true });
+          void syncSettings(true);
         }, POLL_INTERVAL_MS);
       }
 
@@ -432,6 +696,7 @@ window.__ModuleLoader__.load({
         if (visibility.isVisible()) {
           startPolling();
           void loadQuotas({ quiet: true });
+          void syncSettings(true);
         } else {
           stopPolling();
         }
@@ -455,6 +720,7 @@ window.__ModuleLoader__.load({
 
       async function syncSettings(quiet = false) {
         if (disposed) return;
+        const sequence = ++settingsSequence;
         if (state.settings.status !== 'ready' || !quiet) {
           patchSettings({ status: 'loading', errorKey: null });
         }
@@ -464,7 +730,7 @@ window.__ModuleLoader__.load({
         } catch {
           response = null;
         }
-        if (disposed) return;
+        if (disposed || sequence !== settingsSequence) return;
         const parsed = parseDescribe(response);
         if (!parsed.ok) {
           patchSettings({
@@ -547,7 +813,15 @@ window.__ModuleLoader__.load({
 
       function open() {
         if (disposed || state.open) return;
-        patch({ open: true, switchError: null, notice: null });
+        patch({
+          open: true,
+          switchError: null,
+          notice: null,
+          addOpen: false,
+          addError: null,
+          addedRef: null,
+          renamingRef: null,
+        });
         attachVisibility();
         if (visibility.isVisible()) startPolling();
         void syncSettings(true);
@@ -558,7 +832,14 @@ window.__ModuleLoader__.load({
         if (disposed || !state.open) return;
         stopPolling();
         detachVisibility();
-        patch({ open: false, switchError: null });
+        patch({
+          open: false,
+          switchError: null,
+          addOpen: false,
+          addError: null,
+          addedRef: null,
+          renamingRef: null,
+        });
       }
 
       function toggle() {
@@ -568,9 +849,7 @@ window.__ModuleLoader__.load({
 
       function refresh() {
         if (disposed) return Promise.resolve();
-        if (state.settings.status === 'error' || state.settings.status === 'idle') {
-          void syncSettings(false);
-        }
+        void syncSettings(true);
         return loadQuotas({ force: true, quiet: false });
       }
 
@@ -584,11 +863,8 @@ window.__ModuleLoader__.load({
           patch({ switchError: { key: 'settingsReadOnly' } });
           return;
         }
-        if (state.settings.activeRef === ref) {
-          patch({ switchError: null, notice: null });
-          return;
-        }
 
+        settingsSequence += 1;
         patch({ switchingRef: ref, switchError: null, notice: null });
         try {
           let described;
@@ -650,6 +926,7 @@ window.__ModuleLoader__.load({
 
           const active = activeRefOf(response.value);
           if (active !== null) {
+            settingsSequence += 1;
             patchSettings({
               status: 'ready',
               writable: true,
@@ -669,6 +946,115 @@ window.__ModuleLoader__.load({
           if (!disposed) patch({ switchError: { key: 'switchFailed' } });
         } finally {
           if (!disposed) patch({ switchingRef: null });
+        }
+      }
+
+      function persistLabels(labels) {
+        try {
+          labelStore.save(labels);
+        } catch {
+          // state.labels remains the in-memory fallback for this session
+        }
+      }
+
+      function beginRename(ref) {
+        if (disposed || !KEY_REFS.includes(ref)) return;
+        patch({ renamingRef: ref, addOpen: false, addError: null });
+      }
+
+      function cancelRename() {
+        if (disposed) return;
+        patch({ renamingRef: null });
+      }
+
+      function saveLabel(ref, value) {
+        if (disposed || !KEY_REFS.includes(ref)) return false;
+        const label = normalizeLabel(value);
+        const labels = { ...state.labels };
+        if (label === null) delete labels[ref];
+        else labels[ref] = label;
+        state = { ...state, labels, renamingRef: null };
+        persistLabels(labels);
+        emit();
+        return true;
+      }
+
+      function resetLabel(ref) {
+        if (disposed || !KEY_REFS.includes(ref)) return false;
+        if (!Object.prototype.hasOwnProperty.call(state.labels, ref)) return false;
+        const labels = { ...state.labels };
+        delete labels[ref];
+        state = {
+          ...state,
+          labels,
+          renamingRef: state.renamingRef === ref ? null : state.renamingRef,
+        };
+        persistLabels(labels);
+        emit();
+        return true;
+      }
+
+      function openAdd() {
+        if (disposed || !state.open) return;
+        patch({ addOpen: true, addError: null, addedRef: null, renamingRef: null });
+      }
+
+      function cancelAdd() {
+        if (disposed) return;
+        patch({ addOpen: false, addError: null });
+      }
+
+      async function addKey(rawValue) {
+        if (disposed || state.adding) return;
+        const value = typeof rawValue === 'string' ? rawValue.trim() : '';
+        if (value.length === 0) {
+          patch({ addOpen: false, addError: 'addEmpty', addedRef: null });
+          return;
+        }
+        patch({ adding: true, addError: null, addedRef: null });
+        try {
+          let described = null;
+          if (credentials && typeof credentials.describe === 'function') {
+            try {
+              described = await credentials.describe(KEY_REFS);
+            } catch {
+              described = null;
+            }
+          }
+          if (disposed) return;
+          const slots = parseCredentialDescribe(described);
+          if (slots === null) {
+            patch({ addOpen: false, addError: 'addUnavailable', addedRef: null });
+            return;
+          }
+          const ref = KEY_REFS.find((candidate) => isRecord(slots[candidate])
+            && slots[candidate].configured === false
+            && slots[candidate].writable === true);
+          if (!ref) {
+            patch({ addOpen: false, addError: 'addNoSlot', addedRef: null });
+            return;
+          }
+
+          let response = null;
+          try {
+            response = await credentials.set(ref, value);
+          } catch {
+            response = null;
+          }
+          if (disposed) return;
+          if (!isRecord(response) || response.ok !== true) {
+            patch({ addOpen: false, addError: mapAddError(response), addedRef: null });
+            return;
+          }
+
+          // Record only the ref; the raw value is never stored, persisted or
+          // logged. Adding a credential must not change the active key.
+          patch({ addOpen: false, addError: null, addedRef: ref });
+          await loadQuotas({ force: true, quiet: false });
+        } catch {
+          if (!disposed) patch({ addOpen: false, addError: 'addFailed', addedRef: null });
+        } finally {
+          if (!disposed) patch({ adding: false });
         }
       }
 
@@ -696,6 +1082,13 @@ window.__ModuleLoader__.load({
         toggle,
         refresh,
         choose,
+        addKey,
+        openAdd,
+        cancelAdd,
+        beginRename,
+        cancelRename,
+        saveLabel,
+        resetLabel,
         dispose,
         getSnapshot,
         subscribe,
@@ -711,6 +1104,42 @@ window.__ModuleLoader__.load({
     function resetText(bucket, t) {
       const resetsAt = formatResetTime(bucket && bucket.resetsAt);
       return resetsAt === null ? t('resetUnknown') : t('resets', { time: resetsAt });
+    }
+
+    function quotaRing(bucket, t) {
+      const remaining = remainingPercent(bucket && bucket.percent);
+      if (remaining === null) return null;
+      const used = Math.round((100 - remaining) * 100) / 100;
+      return h('svg', {
+        className: 'ogs-ring',
+        viewBox: '0 0 36 36',
+        role: 'img',
+        'aria-label': t('ringAria', {
+          remaining: formatPercentNumber(remaining),
+          used: formatPercentNumber(used),
+        }),
+      },
+        h('circle', { className: 'ogs-ring-track', cx: 18, cy: 18, r: 14 }),
+        h('circle', {
+          className: 'ogs-ring-used',
+          cx: 18,
+          cy: 18,
+          r: 14,
+          pathLength: 100,
+          strokeDasharray: `${used} ${100 - used}`,
+          transform: 'rotate(-90 18 18)',
+        }),
+        h('circle', {
+          className: 'ogs-ring-free',
+          cx: 18,
+          cy: 18,
+          r: 14,
+          pathLength: 100,
+          strokeDasharray: `${remaining} ${100 - remaining}`,
+          strokeDashoffset: -used,
+          transform: 'rotate(-90 18 18)',
+        }),
+      );
     }
 
     function switchErrorText(error, t) {
@@ -735,6 +1164,10 @@ window.__ModuleLoader__.load({
         && state.settings.writable
         && state.switchingRef === null;
       const rowClass = active ? 'ogs-row ogs-row-active' : 'ogs-row';
+      const customLabel = isRecord(state.labels) && typeof state.labels[ref] === 'string'
+        ? state.labels[ref]
+        : null;
+      const editing = state.renamingRef === ref;
 
       let body;
       if (entry === null) {
@@ -748,40 +1181,102 @@ window.__ModuleLoader__.load({
           const bucket = entry.usage ? entry.usage[name] : null;
           return h('div', { className: 'ogs-quota', key: name },
             h('span', { className: 'ogs-quota-name' }, t(name)),
-            h('span', { className: 'ogs-quota-value' }, quotaText(bucket, t)),
+            h('span', { className: 'ogs-quota-meter' },
+              quotaRing(bucket, t),
+              h('span', { className: 'ogs-quota-value' }, quotaText(bucket, t)),
+            ),
+            h('span', { className: 'ogs-quota-reset' }, resetText(bucket, t)),
           );
         }));
       }
 
-      const resetLines = entry && entry.ok && entry.usage
-        ? h('div', { className: 'ogs-quota-reset' }, WINDOWS.map((name) => {
-          const bucket = entry.usage[name];
-          return h('span', { key: name, style: { marginRight: '8px' } },
-            `${t(name)} · ${resetText(bucket, t)}`,
-          );
-        }))
+      const renameForm = editing
+        ? h('form', {
+          className: 'ogs-rename-form',
+          onSubmit: (event) => {
+            event.preventDefault();
+            const input = event.currentTarget && event.currentTarget.elements
+              ? event.currentTarget.elements.ogsLabel
+              : null;
+            actions.saveLabel(ref, input && typeof input.value === 'string' ? input.value : '');
+          },
+        },
+          h('label', { className: 'ogs-note', htmlFor: `ogs-label-${ref}` }, t('renameLabel', { ref })),
+          h('input', {
+            id: `ogs-label-${ref}`,
+            name: 'ogsLabel',
+            type: 'text',
+            className: 'ogs-input',
+            defaultValue: customLabel || '',
+            maxLength: MAX_LABEL_LENGTH,
+            autoComplete: 'off',
+            autoFocus: true,
+            'aria-label': t('renameLabel', { ref }),
+            placeholder: t('renamePlaceholder'),
+            onKeyDown: (event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                actions.cancelRename();
+              }
+            },
+          }),
+          h('div', { className: 'ogs-form-actions' },
+            h('button', { type: 'submit', className: 'ogs-add-btn' }, t('renameSave')),
+            h('button', { type: 'button', className: 'ogs-add-btn', onClick: actions.cancelRename }, t('renameCancel')),
+            customLabel
+              ? h('button', {
+                type: 'button',
+                className: 'ogs-add-btn',
+                onClick: () => actions.resetLabel(ref),
+              }, t('renameReset'))
+              : null,
+          ),
+        )
         : null;
 
       return h('div', { className: rowClass, role: 'listitem', key: ref },
         h('div', { className: 'ogs-row-head' },
-          h('span', { className: 'ogs-ref' }, ref),
-          h('button', {
-            type: 'button',
-            className: active ? 'ogs-switch ogs-switch-active' : 'ogs-switch',
-            disabled: !canSwitch || active,
-            'aria-label': t('switchAria', { ref }),
-            onClick: () => actions.choose(ref),
-          }, switching ? t('switching') : active ? t('active') : t('switch')),
+          h('div', { className: 'ogs-row-title' },
+            customLabel ? h('span', { className: 'ogs-label' }, customLabel) : null,
+            h('span', { className: customLabel ? 'ogs-ref ogs-ref-secondary' : 'ogs-ref' }, ref),
+          ),
+          h('div', { className: 'ogs-row-actions' },
+            editing
+              ? null
+              : h('button', {
+                type: 'button',
+                className: 'ogs-text-btn',
+                'aria-label': t('renameAria', { ref }),
+                onClick: () => actions.beginRename(ref),
+              }, t('rename')),
+            !editing && customLabel
+              ? h('button', {
+                type: 'button',
+                className: 'ogs-text-btn',
+                'aria-label': t('renameResetAria', { ref }),
+                onClick: () => actions.resetLabel(ref),
+              }, t('renameReset'))
+              : null,
+            h('button', {
+              type: 'button',
+              className: active ? 'ogs-switch ogs-switch-active' : 'ogs-switch',
+              disabled: !canSwitch || active,
+              'aria-label': t('switchAria', { ref }),
+              onClick: () => actions.choose(ref),
+            }, switching ? t('switching') : active ? t('active') : t('switch')),
+          ),
         ),
+        renameForm,
         body,
-        resetLines,
       );
     }
 
-    function renderControl({ state, actions, t, wide, panelPlacement }) {
+    function renderControl({ state, actions, t, wide, panelPlacement, triggerRef, addInputRef }) {
       const tr = resolveT(t);
       const messages = [];
       const settings = state.settings;
+      const allConfigured = allSlotsConfigured(state);
 
       if (settings.status === 'loading') {
         messages.push(h('div', { key: 'settings-loading', className: 'ogs-note' }, tr('settingsLoading')));
@@ -800,6 +1295,12 @@ window.__ModuleLoader__.load({
       }
       if (state.switchError) {
         messages.push(h('div', { key: 'switch-error', className: 'ogs-error', role: 'alert' }, switchErrorText(state.switchError, tr)));
+      }
+      if (state.addedRef) {
+        messages.push(h('div', { key: 'added-key', className: 'ogs-success', role: 'status' }, tr('addedKey', { ref: state.addedRef })));
+      }
+      if (state.addError) {
+        messages.push(h('div', { key: 'add-error', className: 'ogs-error', role: 'alert' }, tr(state.addError)));
       }
       if (state.errorKey) {
         messages.push(h('div', { key: 'quota-error', className: 'ogs-error', role: 'alert' }, tr(state.errorKey)));
@@ -844,7 +1345,54 @@ window.__ModuleLoader__.load({
           ? h('div', { className: 'ogs-messages', 'aria-live': 'polite' }, messages)
           : null,
         h('div', { className: 'ogs-list', role: 'list' },
-          KEY_REFS.map((ref) => renderQuotaRow(ref, state, actions, tr)),
+          KEY_REFS.filter((ref) => rowVisible(ref, state))
+            .map((ref) => renderQuotaRow(ref, state, actions, tr)),
+        ),
+        h('div', { className: 'ogs-add' },
+          state.addOpen && !allConfigured
+            ? h('form', {
+              className: 'ogs-add-form',
+              onSubmit: (event) => {
+                event.preventDefault();
+                if (state.adding) return;
+                const input = addInputRef ? addInputRef.current : null;
+                actions.submitAdd(readAndClearInput(input));
+              },
+            },
+              h('label', { className: 'ogs-note', htmlFor: 'ogs-add-key' }, tr('addKeyLabel')),
+              h('input', {
+                id: 'ogs-add-key',
+                name: 'ogsKey',
+                ref: addInputRef,
+                type: 'password',
+                className: 'ogs-input',
+                autoComplete: 'off',
+                autoFocus: true,
+                disabled: state.adding,
+                placeholder: tr('addKeyPlaceholder'),
+                'aria-label': tr('addKeyLabel'),
+              }),
+              h('div', { className: 'ogs-form-actions' },
+                h('button', { type: 'submit', className: 'ogs-add-btn', disabled: state.adding },
+                  state.adding ? tr('addingKey') : tr('addKeySubmit')),
+                h('button', {
+                  type: 'button',
+                  className: 'ogs-add-btn',
+                  disabled: state.adding,
+                  onClick: () => {
+                    clearInput(addInputRef ? addInputRef.current : null);
+                    actions.cancelAdd();
+                  },
+                }, tr('addKeyCancel')),
+              ),
+            )
+            : h('button', {
+              type: 'button',
+              className: 'ogs-add-btn',
+              disabled: allConfigured || state.adding,
+              title: allConfigured ? tr('allSlotsFilled') : undefined,
+              onClick: actions.openAdd,
+            }, state.adding ? tr('addingKey') : tr('addKey')),
         ),
         h('div', { className: 'ogs-foot' },
           h('span', { className: 'ogs-updated' }, updatedLine),
@@ -856,6 +1404,7 @@ window.__ModuleLoader__.load({
         h('style', null, STYLE),
         h('button', {
           type: 'button',
+          ref: triggerRef,
           className: 'ogs-trigger',
           onClick: actions.toggle,
           'aria-label': tr('triggerAria'),
@@ -880,7 +1429,15 @@ window.__ModuleLoader__.load({
         controller.getSnapshot,
       );
       const rootRef = React.useRef(null);
+      const triggerRef = React.useRef(null);
+      const addInputRef = React.useRef(null);
       const [panelPlacement, setPanelPlacement] = React.useState(null);
+      const closeAndFocus = React.useCallback(() => {
+        clearInput(addInputRef.current);
+        controller.close();
+        const trigger = triggerRef.current;
+        if (trigger && typeof trigger.focus === 'function') trigger.focus();
+      }, [controller]);
 
       React.useLayoutEffect(() => {
         if (!state.open) {
@@ -905,10 +1462,13 @@ window.__ModuleLoader__.load({
         if (!state.open) return undefined;
         const doc = document;
         const onPointerDown = (event) => {
-          if (rootRef.current && !rootRef.current.contains(event.target)) controller.close();
+          if (rootRef.current && !rootRef.current.contains(event.target)) {
+            clearInput(addInputRef.current);
+            controller.close();
+          }
         };
         const onKeyDown = (event) => {
-          if (event.key === 'Escape') controller.close();
+          if (event.key === 'Escape' && !event.defaultPrevented) closeAndFocus();
         };
         doc.addEventListener('pointerdown', onPointerDown, true);
         doc.addEventListener('keydown', onKeyDown);
@@ -916,31 +1476,50 @@ window.__ModuleLoader__.load({
           doc.removeEventListener('pointerdown', onPointerDown, true);
           doc.removeEventListener('keydown', onKeyDown);
         };
-      }, [state.open, controller]);
+      }, [state.open, controller, closeAndFocus]);
 
       React.useEffect(() => () => controller.close(), [controller]);
 
       const actions = React.useMemo(() => ({
         toggle: controller.toggle,
-        close: controller.close,
+        close: closeAndFocus,
         refresh: controller.refresh,
         choose: controller.choose,
-      }), [controller]);
+        submitAdd: controller.addKey,
+        openAdd: controller.openAdd,
+        cancelAdd: controller.cancelAdd,
+        beginRename: controller.beginRename,
+        cancelRename: controller.cancelRename,
+        saveLabel: controller.saveLabel,
+        resetLabel: controller.resetLabel,
+      }), [controller, closeAndFocus]);
 
-      const element = renderControl({ state, actions, t, wide: props.wide, panelPlacement });
+      const element = renderControl({
+        state,
+        actions,
+        t,
+        wide: props.wide,
+        panelPlacement,
+        triggerRef,
+        addInputRef,
+      });
       return h('div', { ref: rootRef, style: { display: 'contents' } }, element);
     }
 
-    const inject = ['slots', 'locale', 'remote', 'remote.settings'];
+    const inject = ['slots', 'locale', 'remote', 'remote.settings', 'remote.credentials'];
 
     function apply(ctx) {
       ctx.effect(() => ctx.locale.register(NS, MESSAGES), 'opencode-go-switcher: locale');
       const controller = createController({
-        fetchImpl: (url, init) => globalThis.fetch(url, init),
         settings: {
           describe: () => ctx.remote.settings.describe(),
           mutate: (namespace, operations, revision) => ctx.remote.settings.mutate(namespace, operations, revision),
         },
+        credentials: {
+          describe: (refs) => ctx.remote.credentials.describe(refs),
+          set: (ref, value) => ctx.remote.credentials.set(ref, value),
+        },
+        labels: createLabelStore(),
       });
       ctx.effect(() => () => controller.dispose(), 'opencode-go-switcher: controller');
       ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
@@ -961,10 +1540,14 @@ window.__ModuleLoader__.load({
       normalizeEntry,
       normalizeRefs,
       parseDescribe,
+      parseCredentialDescribe,
+      allSlotsConfigured,
+      rowVisible,
+      normalizeLabel,
+      createLabelStore,
+      readAndClearInput,
+      mapAddError,
       translate,
-      MESSAGES,
-      KEY_REFS,
-      POLL_INTERVAL_MS,
     };
 
     return { inject, apply, __testing: testing };

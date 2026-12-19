@@ -3,8 +3,17 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const CLIENT_SOURCE = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
-const REFS = ['OPENCODE_GO_API_KEY', 'OPENCODE_GO_API_KEY_2', 'OPENCODE_GO_API_KEY_3'];
+const REFS = [
+  'OPENCODE_GO_API_KEY',
+  'OPENCODE_GO_API_KEY_2',
+  'OPENCODE_GO_API_KEY_3',
+  'OPENCODE_GO_API_KEY_4',
+  'OPENCODE_GO_API_KEY_5',
+  'OPENCODE_GO_API_KEY_6',
+];
+const BASE_REFS = REFS.slice(0, 3);
 const FIXED_NOW = 1_800_000_000_000;
+const LABEL_STORAGE_KEY = 'opencode-go-switcher:labels';
 
 function createReactStub() {
   return {
@@ -43,6 +52,13 @@ const {
   normalizeEntry,
   normalizeRefs,
   parseDescribe,
+  parseCredentialDescribe,
+  allSlotsConfigured,
+  rowVisible,
+  normalizeLabel,
+  createLabelStore,
+  readAndClearInput,
+  mapAddError,
   translate,
 } = api.__testing;
 
@@ -65,11 +81,13 @@ function okEntry(rolling, weekly, monthly) {
 }
 
 function fullRefs() {
-  return {
+  const refs = {
     [REFS[0]]: okEntry(1, 5, 40),
     [REFS[1]]: okEntry(50, 7, 31),
     [REFS[2]]: okEntry(0, 0, 7),
   };
+  for (const ref of REFS.slice(3)) refs[ref] = { configured: false };
+  return refs;
 }
 
 function okResponse(refs = fullRefs()) {
@@ -111,6 +129,69 @@ function createSettings({ activeRef = REFS[0], writable = true, revision = 5 } =
       config.activeRef = ops[0].value;
       config.revision = rev + 1;
       return { ok: true, value: namespaceView(config.activeRef, config) };
+    },
+  };
+}
+
+function createCredentials({ initial = {}, onSet = null } = {}) {
+  const slots = {};
+  for (const ref of REFS) {
+    slots[ref] = { configured: false, writable: true, ...(initial[ref] || {}) };
+  }
+  const calls = { describe: [], set: [] };
+  return {
+    calls,
+    slots,
+    describe: async (refs) => {
+      calls.describe.push([...refs]);
+      const value = {};
+      for (const ref of refs) {
+        value[ref] = slots[ref] ? { ...slots[ref] } : null;
+      }
+      return { ok: true, value };
+    },
+    set: async (ref, value) => {
+      calls.set.push({ ref, value });
+      if (typeof onSet === 'function') return onSet(ref, value, slots);
+      if (!slots[ref] || !slots[ref].writable) {
+        return { ok: false, error: { code: 'credential/rejected', message: 'rejected' } };
+      }
+      slots[ref] = { ...slots[ref], configured: true };
+      return { ok: true, value: null };
+    },
+  };
+}
+
+function configuredBase(extra = {}) {
+  const initial = {};
+  for (const ref of BASE_REFS) initial[ref] = { configured: true, writable: true };
+  return { ...initial, ...extra };
+}
+
+function createFakeStorage() {
+  const data = new Map();
+  return {
+    data,
+    getItem(key) {
+      return data.has(key) ? data.get(key) : null;
+    },
+    setItem(key, value) {
+      data.set(key, String(value));
+    },
+  };
+}
+
+function createLabelSpy(initial = {}) {
+  let stored = { ...initial };
+  const saves = [];
+  return {
+    saves,
+    load() {
+      return { ...stored };
+    },
+    save(labels) {
+      saves.push({ ...labels });
+      stored = { ...labels };
     },
   };
 }
@@ -157,6 +238,8 @@ async function openLoaded({
   responder = async () => okResponse(),
   timers = createTimers(),
   visibility = createVisibility(true),
+  credentials,
+  labels,
 } = {}) {
   const calls = [];
   const controller = createController({
@@ -167,6 +250,8 @@ async function openLoaded({
     settings,
     timers,
     visibility,
+    credentials,
+    labels,
     clock: () => FIXED_NOW,
   });
   controller.open();
@@ -195,14 +280,38 @@ function textOf(node) {
   return textOf(node.children);
 }
 
-test('client bundle exports apply/inject and wires locale and composer dock slot', () => {
-  assert.deepEqual([...api.inject].sort(), ['locale', 'remote', 'remote.settings', 'slots']);
+function createActions(calls = []) {
+  const record = (name) => (...args) => calls.push([name, ...args]);
+  return {
+    toggle: record('toggle'),
+    close: record('close'),
+    refresh: record('refresh'),
+    choose: record('choose'),
+    submitAdd: record('submitAdd'),
+    openAdd: record('openAdd'),
+    cancelAdd: record('cancelAdd'),
+    beginRename: record('beginRename'),
+    cancelRename: record('cancelRename'),
+    saveLabel: record('saveLabel'),
+    resetLabel: record('resetLabel'),
+  };
+}
+
+test('client bundle exports apply/inject and wires locale, credentials, labels, and composer dock slot', async () => {
+  assert.deepEqual(
+    [...api.inject].sort(),
+    ['locale', 'remote', 'remote.credentials', 'remote.settings', 'slots'],
+  );
 
   const disposers = [];
   const labels = [];
   const locales = [];
   const registrations = [];
   let injectedSlot = null;
+  const credentialsCalls = { describe: [], set: [] };
+  const slots = {};
+  for (const ref of REFS) slots[ref] = { configured: BASE_REFS.includes(ref), writable: true };
+  const settingsCalls = { mutate: 0 };
 
   const ctx = {
     effect(fn, label) {
@@ -229,32 +338,77 @@ test('client bundle exports apply/inject and wires locale and composer dock slot
     remote: {
       settings: {
         describe: async () => ({ ok: false }),
-        mutate: async () => ({ ok: false }),
+        mutate: async () => {
+          settingsCalls.mutate += 1;
+          return { ok: false };
+        },
+      },
+      credentials: {
+        describe: async (refs) => {
+          credentialsCalls.describe.push([...refs]);
+          const value = {};
+          for (const ref of refs) value[ref] = { ...slots[ref] };
+          return { ok: true, value };
+        },
+        set: async (ref, value) => {
+          credentialsCalls.set.push({ ref, value });
+          slots[ref] = { ...slots[ref], configured: true };
+          return { ok: true, value: null };
+        },
       },
     },
   };
 
-  api.apply(ctx);
+  const storage = createFakeStorage();
+  const localStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const originalFetch = globalThis.fetch;
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: storage,
+    configurable: true,
+    writable: true,
+  });
+  globalThis.fetch = async () => okResponse(fullRefs());
 
-  assert.equal(locales.length, 1);
-  assert.equal(locales[0].ns, 'opencode-go-switcher');
-  assert.equal(locales[0].messages.en.button, 'OpenCode Go');
-  assert.equal(locales[0].messages.zh.button, 'OpenCode Go');
-  assert.equal(injectedSlot, 'conversation.composer.dock');
-  assert.equal(registrations.length, 1);
-  assert.equal(registrations[0].options.name, 'conversation.composer.dock');
-  assert.equal(registrations[0].options.id, 'opencode-go-switcher');
-  assert.equal(registrations[0].options.order, 21);
-  assert.equal(registrations[0].options.locale, 'opencode-go-switcher');
-  assert.equal(typeof registrations[0].component, 'function');
-  assert.equal(labels.length, 2);
+  try {
+    api.apply(ctx);
 
-  const injected = registrations[0].options.inject();
-  assert.equal(typeof injected.controller.open, 'function');
-  assert.equal(typeof injected.controller.choose, 'function');
-  assert.equal(typeof injected.controller.dispose, 'function');
+    assert.equal(locales.length, 1);
+    assert.equal(locales[0].ns, 'opencode-go-switcher');
+    assert.equal(locales[0].messages.en.button, 'OpenCode Go');
+    assert.equal(locales[0].messages.zh.button, 'OpenCode Go');
+    assert.equal(injectedSlot, 'conversation.composer.dock');
+    assert.equal(registrations.length, 1);
+    assert.equal(registrations[0].options.name, 'conversation.composer.dock');
+    assert.equal(registrations[0].options.id, 'opencode-go-switcher');
+    assert.equal(registrations[0].options.order, 21);
+    assert.equal(registrations[0].options.locale, 'opencode-go-switcher');
+    assert.equal(typeof registrations[0].component, 'function');
+    assert.equal(labels.length, 2);
 
-  for (const dispose of disposers) dispose();
+    const injected = registrations[0].options.inject();
+    assert.equal(typeof injected.controller.open, 'function');
+    assert.equal(typeof injected.controller.choose, 'function');
+    assert.equal(typeof injected.controller.addKey, 'function');
+    assert.equal(typeof injected.controller.saveLabel, 'function');
+    assert.equal(typeof injected.controller.dispose, 'function');
+
+    await injected.controller.addKey('sk-test-apply-wiring');
+    assert.deepEqual(credentialsCalls.describe, [REFS]);
+    assert.equal(credentialsCalls.set.length, 1);
+    assert.equal(credentialsCalls.set[0].ref, REFS[3]);
+    assert.equal(settingsCalls.mutate, 0, 'adding a key must not mutate settings');
+
+    injected.controller.saveLabel(REFS[0], 'Mine');
+    const persisted = storage.getItem(LABEL_STORAGE_KEY);
+    assert.equal(typeof persisted, 'string');
+    assert.equal(persisted.includes('Mine'), true);
+    assert.equal(persisted.includes('sk-test-apply-wiring'), false);
+  } finally {
+    for (const dispose of disposers) dispose();
+    globalThis.fetch = originalFetch;
+    if (localStorageDescriptor) Object.defineProperty(globalThis, 'localStorage', localStorageDescriptor);
+    else delete globalThis.localStorage;
+  }
 });
 
 test('quota conversion bounds values and formats percentages', () => {
@@ -275,24 +429,521 @@ test('quota conversion bounds values and formats percentages', () => {
   assert.equal(formatPercentNumber(Number.POSITIVE_INFINITY), null);
 });
 
-test('computePanelPlacement anchors the fixed menu inside the viewport', () => {
+test('computePanelPlacement opens from the top-left edge and clamps inside the viewport', () => {
+  // The panel right edge lines up with the trigger right edge, so it expands
+  // upward and to the left instead of to the right.
   assert.deepEqual(
-    computePanelPlacement({ left: 200, top: 800 }, { width: 1280, height: 864 }),
-    { left: 200, bottom: 72, width: 360 },
+    computePanelPlacement({ left: 600, top: 800, width: 120, height: 32 }, { width: 1280, height: 864 }),
+    { left: 360, bottom: 72, width: 360 },
   );
   assert.deepEqual(
-    computePanelPlacement({ left: 1200, top: 700 }, { width: 1280, height: 864 }),
+    computePanelPlacement({ left: 1200, top: 700, width: 120, height: 32 }, { width: 1280, height: 864 }),
     { left: 908, bottom: 172, width: 360 },
   );
   assert.deepEqual(
-    computePanelPlacement({ left: -20, top: 800 }, { width: 1280, height: 864 }),
+    computePanelPlacement({ left: -20, top: 800, width: 120, height: 32 }, { width: 1280, height: 864 }),
     { left: 12, bottom: 72, width: 360 },
   );
   assert.deepEqual(
-    computePanelPlacement({ left: 20, top: 800 }, { width: 300, height: 600 }),
+    computePanelPlacement({ left: 20, top: 800, width: 40, height: 32 }, { width: 300, height: 600 }),
     { left: 12, bottom: 12, width: 276 },
   );
+  assert.deepEqual(
+    computePanelPlacement({ left: 600, top: 0, width: 120, height: 32 }, { width: 1280, height: 864 }),
+    { left: 360, bottom: 852, width: 360 },
+  );
+  // A zero-size rect means layout is not ready yet; keep the safe CSS fallback.
+  assert.deepEqual(
+    computePanelPlacement({ left: 0, top: 0, width: 0, height: 0 }, { width: 1280, height: 864 }),
+    { left: 12, bottom: 104, width: 360 },
+  );
   assert.equal(computePanelPlacement(null, { width: 1280, height: 864 }), null);
+});
+
+test('labels, transient input, and credential helpers stay non-secret and safe', () => {
+  assert.equal(normalizeLabel('  alpha\n beta  '), 'alpha beta');
+  assert.equal(normalizeLabel('x'.repeat(60)).length, 32);
+  assert.equal(normalizeLabel('   '), null);
+  assert.equal(normalizeLabel(42), null);
+
+  const input = { value: 'sk-test-transient-input' };
+  assert.equal(readAndClearInput(input), 'sk-test-transient-input');
+  assert.equal(input.value, '');
+  assert.equal(readAndClearInput(null), '');
+  assert.equal(readAndClearInput({}), '');
+
+  const slots = parseCredentialDescribe({
+    ok: true,
+    value: {
+      [REFS[0]]: { configured: false, writable: true, source: 'env' },
+      [REFS[1]]: { configured: true, writable: false },
+      [REFS[2]]: 'not-an-object',
+    },
+  });
+  assert.deepEqual(slots[REFS[0]], { configured: false, writable: true, source: 'env' });
+  assert.deepEqual(slots[REFS[1]], { configured: true, writable: false, source: undefined });
+  assert.equal(slots[REFS[2]], null);
+  assert.equal(slots[REFS[3]], null);
+  assert.equal(parseCredentialDescribe({ ok: false }), null);
+  assert.equal(parseCredentialDescribe({ ok: true, value: null }), null);
+
+  assert.equal(mapAddError({ ok: false, error: { code: 'gateway/unavailable', message: 'SECRET' } }), 'addUnavailable');
+  assert.equal(mapAddError({ ok: false, error: { code: 'credential/rejected', message: 'SECRET' } }), 'addRejected');
+  assert.equal(mapAddError({}), 'addFailed');
+  assert.equal(mapAddError(null), 'addFailed');
+});
+
+test('adds a key into the first free writable slot without touching settings or active state', async () => {
+  const secret = 'sk-test-transient-add-success';
+  const credentials = createCredentials({
+    initial: configuredBase({
+      [REFS[3]]: { configured: false, writable: false },
+      [REFS[4]]: { configured: false, writable: true },
+      [REFS[5]]: { configured: false, writable: true },
+    }),
+  });
+  const settings = createSettings({ writable: false });
+  const responderCalls = [];
+  const { controller, calls } = await openLoaded({
+    settings,
+    credentials,
+    responder: async (url) => {
+      responderCalls.push(url);
+      const refs = fullRefs();
+      if (String(url).includes('refresh=1')) refs[REFS[4]] = okEntry(1, 1, 1);
+      return okResponse(refs);
+    },
+  });
+  assert.equal(controller.getSnapshot().settings.writable, false);
+  controller.openAdd();
+  assert.equal(controller.getSnapshot().addOpen, true);
+
+  const consoleCalls = [];
+  const originals = { log: console.log, warn: console.warn, error: console.error };
+  for (const name of Object.keys(originals)) {
+    console[name] = (...args) => consoleCalls.push(args.map(String).join(' '));
+  }
+  try {
+    await controller.addKey(`  ${secret}  `);
+  } finally {
+    console.log = originals.log;
+    console.warn = originals.warn;
+    console.error = originals.error;
+  }
+
+  const state = controller.getSnapshot();
+  assert.deepEqual(credentials.calls.describe, [REFS]);
+  assert.equal(credentials.calls.set.length, 1);
+  assert.equal(credentials.calls.set[0].ref, REFS[4], 'configured and non-writable slots must be skipped');
+  assert.equal(credentials.calls.set[0].value, secret);
+  assert.equal(state.addedRef, REFS[4]);
+  assert.equal(state.addError, null);
+  assert.equal(state.addOpen, false);
+  assert.equal(state.adding, false);
+  assert.equal(state.settings.activeRef, REFS[0]);
+  assert.equal(settings.config.activeRef, REFS[0]);
+  assert.equal(state.settings.writable, false);
+  assert.equal(settings.calls.mutate.length, 0, 'adding a key must never mutate settings');
+  assert.equal(settings.calls.describe, 1, 'adding a key must not re-read switch settings');
+  assert.deepEqual(responderCalls, ['/opencode-go-usage', '/opencode-go-usage?refresh=1']);
+  assert.equal(state.refs[REFS[4]].configured, true, 'a forced quota refresh follows the add');
+
+  assert.equal(JSON.stringify(state).includes(secret), false, 'the raw key must not enter controller state');
+  const rendered = renderControl({
+    state,
+    actions: createActions(),
+    t: (key, params) => translate(key, params, 'en'),
+    wide: false,
+  });
+  const renderedText = textOf(rendered);
+  assert.match(renderedText, /Key added to OPENCODE_GO_API_KEY_5\./);
+  assert.equal(renderedText.includes(secret), false);
+  assert.equal(consoleCalls.join('\n').includes(secret), false);
+
+  controller.dispose();
+  assert.ok(calls.length >= 2);
+});
+
+test('add key refuses to overwrite any slot when all six are configured', async () => {
+  const allConfigured = {};
+  for (const ref of REFS) allConfigured[ref] = { configured: true, writable: true };
+  const credentials = createCredentials({ initial: allConfigured });
+  const { controller, settings, calls } = await openLoaded({ credentials });
+  const before = calls.length;
+
+  await controller.addKey('sk-test-all-slots-full');
+  const state = controller.getSnapshot();
+  assert.equal(state.addError, 'addNoSlot');
+  assert.equal(state.addedRef, null);
+  assert.equal(state.addOpen, false);
+  assert.equal(state.adding, false);
+  assert.equal(credentials.calls.set.length, 0);
+  assert.equal(calls.length, before, 'all-occupied must not force a quota refresh');
+  assert.equal(settings.calls.mutate.length, 0);
+  assert.equal(state.settings.activeRef, REFS[0]);
+
+  const tree = renderControl({
+    state,
+    actions: createActions(),
+    t: (key, params) => translate(key, params, 'en'),
+    wide: false,
+  });
+  assert.match(textOf(tree), /All six key slots are configured\./);
+  assert.equal(JSON.stringify(state).includes('sk-test-all-slots-full'), false);
+  controller.dispose();
+});
+
+test('add key maps unavailable and rejected writes to fixed safe messages', async () => {
+  const unavailableCredentials = {
+    calls: { describe: 0, set: 0 },
+    async describe(refs) {
+      this.calls.describe += 1;
+      assert.deepEqual(refs, REFS);
+      return { ok: false, error: { code: 'gateway/unavailable', message: 'SECRET-DESCRIBE-MESSAGE' } };
+    },
+    async set() {
+      this.calls.set += 1;
+      return { ok: true };
+    },
+  };
+  const unavailable = await openLoaded({ credentials: unavailableCredentials });
+  const beforeUnavailable = unavailable.calls.length;
+  await unavailable.controller.addKey('sk-test-unavailable');
+  let state = unavailable.controller.getSnapshot();
+  assert.equal(state.addError, 'addUnavailable');
+  assert.equal(state.addedRef, null);
+  assert.equal(unavailableCredentials.calls.set, 0);
+  assert.equal(unavailable.calls.length, beforeUnavailable);
+  assert.equal(unavailable.settings.calls.mutate.length, 0);
+  assert.equal(JSON.stringify(state).includes('SECRET-DESCRIBE-MESSAGE'), false);
+  unavailable.controller.dispose();
+
+  const cases = [
+    {
+      key: 'addRejected',
+      onSet: () => ({ ok: false, error: { code: 'credential/rejected', message: 'SECRET-REJECTED-MESSAGE' } }),
+    },
+    {
+      key: 'addUnavailable',
+      onSet: () => ({ ok: false, error: { code: 'gateway/unavailable', message: 'SECRET-UNAVAILABLE-MESSAGE' } }),
+    },
+    {
+      key: 'addFailed',
+      onSet: () => {
+        throw new Error('SECRET-THROWN-MESSAGE');
+      },
+    },
+  ];
+  for (const fixture of cases) {
+    const credentials = createCredentials({ initial: configuredBase(), onSet: fixture.onSet });
+    const opened = await openLoaded({ credentials });
+    const before = opened.calls.length;
+    await opened.controller.addKey('sk-test-rejected-input');
+    state = opened.controller.getSnapshot();
+    assert.equal(state.addError, fixture.key);
+    assert.equal(state.addedRef, null);
+    assert.equal(state.addOpen, false);
+    assert.equal(state.adding, false);
+    assert.equal(opened.calls.length, before, 'a failed write must not force a quota refresh');
+    assert.equal(opened.settings.calls.mutate.length, 0);
+    const rendered = renderControl({
+      state,
+      actions: createActions(),
+      t: (key, params) => translate(key, params, 'en'),
+      wide: false,
+    });
+    const serialized = JSON.stringify(state) + textOf(rendered);
+    assert.equal(serialized.includes('SECRET'), false);
+    assert.equal(serialized.includes('sk-test-rejected-input'), false);
+    opened.controller.dispose();
+  }
+});
+
+test('renderControl keeps the add form uncontrolled, clears it synchronously, and disables Add when full', async () => {
+  const { controller } = await openLoaded({
+    settings: createSettings({ writable: false }),
+  });
+  controller.openAdd();
+  const state = controller.getSnapshot();
+  const calls = [];
+  const actions = createActions(calls);
+  const addInputRef = { current: { value: 'sk-test-render-input' } };
+  const tree = renderControl({
+    state,
+    actions,
+    t: (key, params) => translate(key, params, 'en'),
+    wide: false,
+    addInputRef,
+  });
+  const form = findAll(tree, (node) => node.type === 'form' && node.props?.className === 'ogs-add-form')[0];
+  assert.ok(form);
+  const password = findAll(form, (node) => node.type === 'input')[0];
+  assert.equal(password.props.type, 'password');
+  assert.equal(password.props.autoComplete, 'off');
+  assert.equal(password.props.autoFocus, true);
+  assert.equal(password.props.name, 'ogsKey');
+  assert.equal(password.props.ref, addInputRef);
+  const formLabel = findAll(form, (node) => node.type === 'label')[0];
+  assert.equal(formLabel.props.htmlFor, 'ogs-add-key');
+
+  form.props.onSubmit({ preventDefault() {} });
+  assert.equal(addInputRef.current.value, '');
+  assert.deepEqual(calls.pop(), ['submitAdd', 'sk-test-render-input']);
+  assert.equal(findAll(tree, (node) => node.type === 'input' && node.props?.id === 'ogs-add-key').length, 1);
+
+  const submitCalls = [];
+  const cancelCalls = [];
+  const formActions = {
+    ...createActions(),
+    submitAdd: (value) => submitCalls.push(value),
+    cancelAdd: () => cancelCalls.push(true),
+  };
+  addInputRef.current = { value: 'sk-test-clear-on-cancel' };
+  const formTree = renderControl({
+    state,
+    actions: formActions,
+    t: (key, params) => translate(key, params, 'en'),
+    wide: false,
+    addInputRef,
+  });
+  const liveForm = findAll(formTree, (node) => node.type === 'form' && node.props?.className === 'ogs-add-form')[0];
+  liveForm.props.onSubmit({ preventDefault() {} });
+  assert.deepEqual(submitCalls, ['sk-test-clear-on-cancel']);
+  assert.equal(addInputRef.current.value, '');
+  const cancelButton = findAll(liveForm, (node) => node.type === 'button')
+    .find((node) => textOf(node) === 'Cancel');
+  assert.ok(cancelButton);
+  addInputRef.current.value = 'sk-test-clear-on-cancel';
+  cancelButton.props.onClick();
+  assert.equal(addInputRef.current.value, '');
+  assert.deepEqual(cancelCalls, [true]);
+
+  const allRefs = {};
+  for (const ref of REFS) allRefs[ref] = okEntry(1, 1, 1);
+  const fullState = { ...state, addOpen: false, refs: normalizeRefs(allRefs) };
+  assert.equal(allSlotsConfigured(fullState), true);
+  const fullTree = renderControl({
+    state: fullState,
+    actions: createActions(),
+    t: (key, params) => translate(key, params, 'en'),
+    wide: false,
+  });
+  const fullAdd = findAll(fullTree, (node) => node.type === 'button' && textOf(node) === 'Add key')[0];
+  assert.ok(fullAdd);
+  assert.equal(fullAdd.props.disabled, true);
+
+  const readOnlyTree = renderControl({
+    state: { ...state, addOpen: false },
+    actions: createActions(),
+    t: (key, params) => translate(key, params, 'en'),
+    wide: false,
+  });
+  const readOnlyAdd = findAll(readOnlyTree, (node) => node.type === 'button' && textOf(node) === 'Add key')[0];
+  assert.ok(readOnlyAdd);
+  assert.equal(readOnlyAdd.props.disabled, false, 'read-only settings must not disable Add');
+  controller.dispose();
+});
+
+test('extra key rows render only when configured, plus the active extra ref', async () => {
+  const { controller } = await openLoaded({
+    settings: createSettings({ activeRef: REFS[5] }),
+    responder: async () => {
+      const refs = fullRefs();
+      refs[REFS[3]] = okEntry(10, 20, 30);
+      refs[REFS[5]] = { configured: false };
+      return okResponse(refs);
+    },
+  });
+  const state = controller.getSnapshot();
+  const tree = renderControl({
+    state,
+    actions: createActions(),
+    t: (key, params) => translate(key, params, 'en'),
+    wide: false,
+  });
+  const rows = findAll(tree, (node) => node.props?.role === 'listitem');
+  const rowRefs = rows.map((row) => textOf(findAll(row, (node) => String(node.props?.className).startsWith('ogs-ref'))[0]));
+  assert.deepEqual(rowRefs, [REFS[0], REFS[1], REFS[2], REFS[3], REFS[5]]);
+  assert.equal(rowVisible(REFS[4], state), false);
+  assert.equal(rowVisible(REFS[3], state), true);
+  assert.equal(rowVisible(REFS[5], state), true);
+  const activeExtra = rows.find((row) => textOf(row).includes(REFS[5]));
+  assert.match(activeExtra.props.className, /ogs-row-active/);
+  controller.dispose();
+});
+
+test('rename labels are non-secret, persist across reloads, and reset to the ref', async () => {
+  const storage = createFakeStorage();
+  const settings = createSettings();
+  const credentials = createCredentials({ initial: configuredBase() });
+  const controller = createController({
+    settings,
+    credentials,
+    labels: createLabelStore(storage),
+    timers: createTimers(),
+    visibility: createVisibility(true),
+    clock: () => FIXED_NOW,
+  });
+  controller.open();
+  await settle();
+  const describeBefore = settings.calls.describe;
+
+  controller.saveLabel(REFS[1], '  <b>Work</b>  ');
+  let state = controller.getSnapshot();
+  assert.equal(state.labels[REFS[1]], '<b>Work</b>');
+  assert.equal(state.labels[REFS[0]], undefined);
+  assert.equal(state.settings.activeRef, REFS[0]);
+  assert.equal(settings.config.activeRef, REFS[0]);
+  assert.equal(settings.calls.describe, describeBefore);
+  assert.equal(settings.calls.mutate.length, 0);
+  assert.equal(credentials.calls.describe.length, 0);
+  assert.equal(credentials.calls.set.length, 0);
+
+  const persisted = storage.getItem(LABEL_STORAGE_KEY);
+  assert.equal(typeof persisted, 'string');
+  assert.equal(persisted.includes('<b>Work</b>'), true);
+  assert.equal(persisted.includes('sk-test'), false);
+  assert.deepEqual(JSON.parse(persisted), { [REFS[1]]: '<b>Work</b>' });
+
+  const tree = renderControl({
+    state,
+    actions: createActions(),
+    t: (key, params) => translate(key, params, 'en'),
+    wide: false,
+  });
+  const rows = findAll(tree, (node) => node.props?.role === 'listitem');
+  const workRow = rows.find((row) => textOf(row).includes(REFS[1]));
+  assert.match(textOf(workRow), /<b>Work<\/b>/);
+  assert.equal(textOf(workRow).includes(REFS[1]), true);
+  assert.equal(findAll(tree, (node) => node.type === 'b').length, 0, 'labels render as text, not HTML');
+  assert.equal(findAll(tree, (node) => node.props?.dangerouslySetInnerHTML !== undefined).length, 0);
+
+  controller.dispose();
+  const reloaded = createController({
+    settings,
+    credentials,
+    labels: createLabelStore(storage),
+    timers: createTimers(),
+    visibility: createVisibility(true),
+    clock: () => FIXED_NOW,
+  });
+  reloaded.open();
+  await settle();
+  assert.equal(reloaded.getSnapshot().labels[REFS[1]], '<b>Work</b>');
+  reloaded.resetLabel(REFS[1]);
+  assert.equal(reloaded.getSnapshot().labels[REFS[1]], undefined);
+  assert.deepEqual(JSON.parse(storage.getItem(LABEL_STORAGE_KEY)), {});
+  reloaded.dispose();
+
+  const brokenStorage = {
+    getItem() {
+      throw new Error('storage unavailable');
+    },
+    setItem() {
+      throw new Error('storage unavailable');
+    },
+  };
+  const fallback = createLabelStore(brokenStorage);
+  fallback.save({ [REFS[2]]: 'Fallback label' });
+  assert.deepEqual(fallback.load(), { [REFS[2]]: 'Fallback label' });
+});
+
+test('renderControl exposes rename actions and cancels inline editing on Escape', async () => {
+  const { controller } = await openLoaded({ labels: createLabelSpy({ [REFS[0]]: 'Mine' }) });
+  const state = controller.getSnapshot();
+  const calls = [];
+  const actions = createActions(calls);
+  const t = (key, params) => translate(key, params, 'en');
+
+  const tree = renderControl({ state, actions, t, wide: false });
+  const renameButton = findAll(tree, (node) => node.type === 'button' && node.props?.['aria-label'] === `Rename ${REFS[0]}`)[0];
+  assert.ok(renameButton);
+  renameButton.props.onClick();
+  assert.deepEqual(calls.pop(), ['beginRename', REFS[0]]);
+  const rowReset = findAll(tree, (node) => node.type === 'button' && node.props?.['aria-label'] === `Reset display name for ${REFS[0]}`)[0];
+  assert.ok(rowReset);
+  rowReset.props.onClick();
+  assert.deepEqual(calls.pop(), ['resetLabel', REFS[0]]);
+
+  const editingState = { ...state, labels: { [REFS[0]]: 'Mine' }, renamingRef: REFS[0] };
+  const editTree = renderControl({ state: editingState, actions, t, wide: false });
+  const input = findAll(editTree, (node) => node.type === 'input' && node.props?.name === 'ogsLabel')[0];
+  assert.ok(input);
+  assert.equal(input.props.defaultValue, 'Mine');
+  assert.equal(input.props.autoFocus, true);
+  assert.equal(input.props.maxLength, 32);
+  let prevented = false;
+  let stopped = false;
+  input.props.onKeyDown({
+    key: 'Escape',
+    preventDefault() {
+      prevented = true;
+    },
+    stopPropagation() {
+      stopped = true;
+    },
+  });
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  assert.deepEqual(calls.pop(), ['cancelRename']);
+
+  const form = findAll(editTree, (node) => node.type === 'form' && node.props?.className === 'ogs-rename-form')[0];
+  form.props.onSubmit({
+    preventDefault() {},
+    currentTarget: { elements: { ogsLabel: { value: '  New name  ' } } },
+  });
+  assert.deepEqual(calls.pop(), ['saveLabel', REFS[0], '  New name  ']);
+  controller.dispose();
+});
+
+test('a failing key stays in its own row and never blocks switching or corrupts settings', async () => {
+  const settings = createSettings();
+  const { controller } = await openLoaded({
+    settings,
+    responder: async () => {
+      const refs = fullRefs();
+      refs[REFS[0]] = okEntry(1, 2, 3);
+      refs[REFS[1]] = {
+        configured: true,
+        ok: false,
+        status: 401,
+        errorCode: 'invalid_key',
+        error: 'Invalid API key',
+        fetchedAt: '2026-12-19T08:00:00.000Z',
+      };
+      refs[REFS[2]] = okEntry(4, 5, 6);
+      return okResponse(refs);
+    },
+  });
+  let state = controller.getSnapshot();
+  assert.equal(state.errorKey, null, 'a per-key quota error must not become a panel-wide error');
+  assert.equal(state.settings.status, 'ready');
+  assert.equal(state.settings.errorKey, null);
+  assert.equal(state.refs[REFS[1]].errorKey, 'invalidKey');
+
+  const calls = [];
+  const actions = createActions(calls);
+  const t = (key, params) => translate(key, params, 'en');
+  const tree = renderControl({ state, actions, t, wide: false });
+  const switches = findAll(
+    tree,
+    (node) => node.type === 'button' && String(node.props?.className).includes('ogs-switch'),
+  );
+  const failedKeySwitch = switches.find((node) => node.props['aria-label'] === `Use ${REFS[1]}`);
+  assert.ok(failedKeySwitch);
+  assert.equal(failedKeySwitch.props.disabled, false, 'a quota failure must not disable switching that key');
+  const text = textOf(tree);
+  assert.match(text, /Invalid key/);
+  assert.doesNotMatch(text, /Could not load quotas/);
+
+  await controller.choose(REFS[1]);
+  await settle();
+  state = controller.getSnapshot();
+  assert.equal(state.settings.activeRef, REFS[1]);
+  assert.equal(state.settings.errorKey, null);
+  assert.equal(state.notice, 'switched');
+  assert.equal(settings.calls.mutate.length, 1);
+  controller.dispose();
 });
 
 test('opening loads settings and quotas and polls only while open and visible', async () => {
@@ -342,17 +993,20 @@ test('opening loads settings and quotas and polls only while open and visible', 
   assert.equal(calls.length, 2);
   assert.equal(calls[1].url, '/opencode-go-usage');
   assert.equal(controller.getSnapshot().refs[REFS[0]].usage.monthly.percent, 55);
+  assert.equal(settings.calls.describe, 2, 'polling refreshes the active setting');
 
   visibility.set(false);
   await settle();
   assert.equal(timers.active.size, 0);
   assert.equal(calls.length, 2);
+  assert.equal(settings.calls.describe, 2);
 
   visibility.set(true);
   await settle();
   assert.equal(timers.active.size, 1);
   assert.equal(calls.length, 3);
   assert.equal(controller.getSnapshot().refs[REFS[0]].usage.weekly.percent, 9);
+  assert.equal(settings.calls.describe, 3, 'becoming visible refreshes the active setting');
 
   const secondInterval = [...timers.active.values()][0];
   controller.close();
@@ -370,6 +1024,7 @@ test('opening loads settings and quotas and polls only while open and visible', 
   assert.equal(timers.active.size, 1);
   assert.equal(visibility.listenerCount(), 1);
   assert.equal(calls.length, 4);
+  assert.equal(settings.calls.describe, 4, 'reopening refreshes the active setting');
 
   const intervalBeforeDispose = [...timers.active.values()][0];
   controller.dispose();
@@ -489,6 +1144,7 @@ test('normalization keeps only safe usage fields and maps errors and settings fa
       configured: true,
       ok: false,
       status: 401,
+      errorCode: 'invalid_key',
       error: 'Invalid API key',
       fetchedAt: '2026-12-19T08:00:00.000Z',
       body: 'SECRET',
@@ -504,9 +1160,12 @@ test('normalization keeps only safe usage fields and maps errors and settings fa
   assert.equal(refs[REFS[2]].configured, false);
   assert.equal(JSON.stringify(refs).includes('SECRET'), false);
 
-  assert.equal(normalizeEntry({ configured: true, ok: false, error: 'No Go subscription or access denied' }).errorKey, 'noSubscription');
-  assert.equal(normalizeEntry({ configured: true, ok: false, error: 'Credential resolution failed' }).errorKey, 'credentialError');
-  assert.equal(normalizeEntry({ configured: true, ok: false, error: 'other' }).errorKey, 'keyError');
+  assert.equal(normalizeEntry({ configured: true, ok: false, errorCode: 'access_denied' }).errorKey, 'noSubscription');
+  assert.equal(normalizeEntry({ configured: true, ok: false, errorCode: 'credential_error' }).errorKey, 'credentialError');
+  assert.equal(normalizeEntry({ configured: true, ok: false, errorCode: 'upstream_http' }).errorKey, 'upstreamError');
+  assert.equal(normalizeEntry({ configured: true, ok: false, errorCode: 'unknown' }).errorKey, 'keyError');
+  assert.equal(normalizeEntry({ configured: true, ok: false, errorCode: 'no_subscription' }).errorKey, 'keyError');
+  assert.equal(normalizeEntry({ configured: true, ok: false, error: 'No Go subscription or access denied' }).errorKey, 'keyError');
   assert.equal(normalizeEntry({ configured: true, ok: true, usage: {} }).errorKey, 'upstreamError');
   const missing = normalizeRefs({});
   assert.equal(missing[REFS[0]].ok, false);
@@ -555,6 +1214,28 @@ test('renderControl shows quotas, active selection, switch actions, and localize
   assert.match(text, /5-hour rolling/);
   assert.match(text, /Weekly/);
   assert.match(text, /Monthly/);
+
+  const quotaNodes = findAll(tree, (node) => node.props?.className === 'ogs-quota');
+  const resetNodes = findAll(tree, (node) => node.props?.className === 'ogs-quota-reset');
+  assert.equal(quotaNodes.length, 9);
+  assert.equal(resetNodes.length, 9);
+  for (const quota of quotaNodes) {
+    assert.equal(findAll(quota, (node) => node.props?.className === 'ogs-quota-reset').length, 1);
+    assert.match(textOf(quota), /Resets /);
+  }
+  assert.match(textOf(quotaNodes[0]), /^5-hour rolling.*99% left.*Resets /);
+
+  const rings = findAll(tree, (node) => node.props?.className === 'ogs-ring');
+  assert.equal(rings.length, 9);
+  const firstRing = findAll(quotaNodes[0], (node) => node.props?.className === 'ogs-ring')[0];
+  assert.equal(firstRing.props.role, 'img');
+  assert.equal(firstRing.props['aria-label'], 'Remaining 99%, used 1%');
+  const usedArc = findAll(firstRing, (node) => node.props?.className === 'ogs-ring-used')[0];
+  const freeArc = findAll(firstRing, (node) => node.props?.className === 'ogs-ring-free')[0];
+  assert.equal(usedArc.props.strokeDasharray, '1 99');
+  assert.equal(freeArc.props.strokeDasharray, '99 1');
+  assert.equal(freeArc.props.strokeDashoffset, -1);
+
   assert.equal(findAll(tree, (node) => node.props?.className === 'ogs-trigger-label').length, 0);
 
   const trigger = findAll(tree, (node) => node.props?.className === 'ogs-trigger')[0];
@@ -614,6 +1295,7 @@ test('renderControl shows quotas, active selection, switch actions, and localize
   const zhText = textOf(zhTree);
   assert.match(zhText, /剩余 99%/);
   assert.match(zhText, /当前生效：OPENCODE_GO_API_KEY/);
+  assert.match(zhText, /5 小时滚动.*剩余 99%.*重置时间：/);
   assert.match(zhText, /切换到此 Key/);
 
   const errorState = {
@@ -668,7 +1350,7 @@ test('renderControl shows quotas, active selection, switch actions, and localize
   const mixedState = {
     ...state,
     refs: normalizeRefs({
-      [REFS[0]]: { configured: true, ok: false, error: 'Invalid API key' },
+      [REFS[0]]: { configured: true, ok: false, errorCode: 'invalid_key', error: 'Invalid API key' },
       [REFS[1]]: { configured: false },
       [REFS[2]]: { configured: true, ok: true, usage: usage(90, 95, 100) },
     }),
@@ -737,7 +1419,7 @@ test('switching a key handles conflicts, read-only settings, rejected writes, an
   await settle();
   state = controller.getSnapshot();
   assert.equal(state.notice, null);
-  assert.equal(switchSettings.calls.describe, describeBeforeActive);
+  assert.equal(switchSettings.calls.describe, describeBeforeActive + 1);
   assert.equal(mutationCalls.length, 2);
 
   await controller.choose('NOT_A_KEY_REF');
@@ -782,4 +1464,38 @@ test('switching a key handles conflicts, read-only settings, rejected writes, an
   await brokenFixture.controller.choose(REFS[1]);
   await settle();
   assert.equal(brokenFixture.controller.getSnapshot().switchError.key, 'switchFailed');
+});
+
+test('refresh syncs external settings changes and ignores stale describe responses', async () => {
+  let active = REFS[0];
+  const pending = [];
+  const settings = {
+    describe: () => new Promise((resolve) => {
+      pending.push(() => resolve(describeResponse(active)));
+    }),
+    mutate: async () => ({ ok: true }),
+  };
+
+  const { controller } = await openLoaded({ settings });
+  assert.equal(pending.length, 1);
+  pending.shift()();
+  await settle();
+  assert.equal(controller.getSnapshot().settings.activeRef, REFS[0]);
+
+  active = REFS[2];
+  void controller.refresh();
+  await settle();
+  assert.equal(pending.length, 1);
+  void controller.refresh();
+  await settle();
+  assert.equal(pending.length, 2);
+
+  // The newer describe resolves first; the older response must not overwrite it.
+  pending.pop()();
+  await settle();
+  assert.equal(controller.getSnapshot().settings.activeRef, REFS[2]);
+  pending.pop()();
+  await settle();
+  assert.equal(controller.getSnapshot().settings.activeRef, REFS[2]);
+  controller.dispose();
 });

@@ -7,22 +7,30 @@
  * never returned, cached, or logged.
  */
 
-export const inject = ['webServer', 'credentials']
+export const inject = ['webServer', 'credentials', 'connection']
 
 const ROUTE_PATH = '/opencode-go-usage'
-const USAGE_URL = 'https://opencode.ai/inference/go/v1/usage'
+const USAGE_URL = 'https://opencode.ai/zen/go/v1/usage'
 const USER_AGENT = 'opencode-go-switcher/0.1'
 const UPSTREAM_TIMEOUT_MS = 10_000
 const CACHE_TTL_MS = 25_000
 
-const CREDENTIAL_REFS = ['OPENCODE_GO_API_KEY', 'OPENCODE_GO_API_KEY_2', 'OPENCODE_GO_API_KEY_3']
+const CREDENTIAL_REFS = [
+  'OPENCODE_GO_API_KEY',
+  'OPENCODE_GO_API_KEY_2',
+  'OPENCODE_GO_API_KEY_3',
+  'OPENCODE_GO_API_KEY_4',
+  'OPENCODE_GO_API_KEY_5',
+  'OPENCODE_GO_API_KEY_6',
+]
 const USAGE_BUCKETS = ['rolling', 'weekly', 'monthly']
+const USAGE_STATUSES = new Set(['ok', 'rate-limited'])
 
 const SAFE_ERROR = {
-  invalidKey: 'Invalid API key',
-  accessDenied: 'No Go subscription or access denied',
-  upstream: 'Upstream request failed',
-  credential: 'Credential resolution failed',
+  invalidKey: { errorCode: 'invalid_key', error: 'Invalid API key' },
+  accessDenied: { errorCode: 'access_denied', error: 'No Go subscription or access denied' },
+  upstream: { errorCode: 'upstream_error', error: 'Upstream request failed' },
+  credential: { errorCode: 'credential_error', error: 'Credential resolution failed' },
 }
 
 const isRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -55,12 +63,28 @@ export function apply(ctx, config = {}) {
 
 async function handleRequest(ctx, cache, deps, req, res) {
   try {
-    if (req.method !== 'GET') {
-      sendJson(res, 405, { ok: false, error: 'Method not allowed' }, { Allow: 'GET' })
+    const rejection = ctx.connection.requestRejection(req)
+    if (rejection !== undefined) {
+      sendJson(res, rejection, {
+        ok: false,
+        errorCode: rejection === 401 ? 'unauthenticated' : 'forbidden',
+        error: rejection === 401 ? 'Unauthorized' : 'Forbidden',
+      })
       return
     }
 
-    const refresh = new URL(req.url ?? '/', 'http://localhost').searchParams.get('refresh') === '1'
+    if (req.method !== 'GET') {
+      sendJson(res, 405, { ok: false, errorCode: 'method_not_allowed', error: 'Method not allowed' }, { Allow: 'GET' })
+      return
+    }
+
+    const url = new URL(req.url ?? '/', 'http://localhost')
+    if (url.pathname !== ROUTE_PATH) {
+      sendJson(res, 404, { ok: false, errorCode: 'not_found', error: 'Not found' })
+      return
+    }
+
+    const refresh = url.searchParams.get('refresh') === '1'
     const results = await Promise.all(
       CREDENTIAL_REFS.map((ref) => resolveRef(ctx, cache, deps, ref, refresh)),
     )
@@ -72,7 +96,7 @@ async function handleRequest(ctx, cache, deps, req, res) {
 
     sendJson(res, 200, { ok: true, refs })
   } catch {
-    sendJson(res, 500, { ok: false, error: 'Internal error' })
+    sendJson(res, 500, { ok: false, errorCode: 'internal_error', error: 'Internal error' })
   }
 }
 
@@ -122,7 +146,9 @@ async function fetchUsage(deps, key) {
 
   if (status === 401) return failure(deps, SAFE_ERROR.invalidKey, 401)
   if (status === 403) return failure(deps, SAFE_ERROR.accessDenied, 403)
-  if (status < 200 || status >= 300) return failure(deps, `Upstream HTTP ${status}`, status)
+  if (status < 200 || status >= 300) {
+    return failure(deps, { errorCode: 'upstream_http', error: `Upstream HTTP ${status}` }, status)
+  }
 
   let body
   try {
@@ -144,38 +170,52 @@ async function fetchUsage(deps, key) {
 }
 
 /**
- * Keep only the three usage buckets and, inside each, only status, percent
- * and resetsAt. Unknown upstream fields and non-finite numbers are dropped.
+ * Keep only the three usage buckets and, inside each, a finite percent, an
+ * allowlisted status and a valid ISO reset time. Unknown or malformed fields
+ * are dropped so arbitrary upstream values can never reach the browser.
  */
 function sanitizeUsage(body) {
   if (!isRecord(body)) return undefined
 
-  let source = body
-  if (body.usage !== undefined && body.usage !== null) {
-    if (!isRecord(body.usage)) return undefined
-    source = body.usage
-  }
-
-  if (!USAGE_BUCKETS.some((name) => isRecord(source[name]))) return undefined
+  const source = body.usage !== undefined && body.usage !== null ? body.usage : body
+  if (!isRecord(source)) return undefined
 
   const usage = {}
   for (const name of USAGE_BUCKETS) {
-    const bucket = isRecord(source[name]) ? source[name] : {}
-    usage[name] = {
-      status: typeof bucket.status === 'string' ? bucket.status : null,
-      percent: typeof bucket.percent === 'number' && Number.isFinite(bucket.percent) ? bucket.percent : null,
-      resetsAt: typeof bucket.resetsAt === 'string' ? bucket.resetsAt : null,
-    }
+    const bucket = sanitizeBucket(source[name])
+    if (bucket !== undefined) usage[name] = bucket
   }
-  return usage
+  return Object.keys(usage).length > 0 ? usage : undefined
 }
 
-function failure(deps, error, status) {
+function sanitizeBucket(bucket) {
+  if (!isRecord(bucket)) return undefined
+
+  const percent = typeof bucket.percent === 'number' && Number.isFinite(bucket.percent)
+    ? bucket.percent
+    : undefined
+  if (percent === undefined) return undefined
+
+  const entry = {}
+  if (typeof bucket.status === 'string' && USAGE_STATUSES.has(bucket.status)) {
+    entry.status = bucket.status
+  }
+  entry.percent = percent
+  if (typeof bucket.resetsAt === 'string'
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(bucket.resetsAt)
+    && Number.isFinite(Date.parse(bucket.resetsAt))) {
+    entry.resetsAt = bucket.resetsAt
+  }
+  return entry
+}
+
+function failure(deps, safeError, status) {
   return {
     configured: true,
     ok: false,
     status,
-    error,
+    errorCode: safeError.errorCode,
+    error: safeError.error,
     fetchedAt: new Date(deps.now()).toISOString(),
   }
 }
@@ -190,3 +230,4 @@ function sendJson(res, status, payload, extraHeaders) {
   })
   res.end(body)
 }
+

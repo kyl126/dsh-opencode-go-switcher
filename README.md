@@ -4,12 +4,15 @@
 
 ## 功能
 
-- 在 DSH Web 对话页底部状态栏（`conversation.composer.dock`）添加“OpenCode Go”按钮；点击展开下拉面板，不占用侧边栏底部的余额控件位置。
-- 列出三个预置 Key：`OPENCODE_GO_API_KEY`、`OPENCODE_GO_API_KEY_2`、`OPENCODE_GO_API_KEY_3`。
-- 显示每个 Key 的 OpenCode Go 五小时滚动、每周、每月用量（接口返回的是已用百分比，界面显示剩余百分比，并显示周期重置时间）。
+- 在 DSH Web 对话页底部状态栏（`conversation.composer.dock`）添加“OpenCode Go”按钮；点击后面板从**左上角**展开（面板右缘对齐触发按钮右缘、向上向左展开并钳制在视口内），不占用侧边栏底部的余额控件位置。
+- 固定白名单支持六个凭据引用：`OPENCODE_GO_API_KEY`、`OPENCODE_GO_API_KEY_2`、`OPENCODE_GO_API_KEY_3`、`OPENCODE_GO_API_KEY_4`、`OPENCODE_GO_API_KEY_5`、`OPENCODE_GO_API_KEY_6`。基础三个始终显示，`_4`–`_6` 仅在已配置或当前生效时显示。
+- 显示每个 Key 的 OpenCode Go 五小时滚动、每周、每月用量（接口返回的是已用百分比，界面显示剩余百分比，并把各自的重置时间显示在该额度后面）。每个额度旁有一个小圆环：绿色表示剩余可用额度，红色表示已用额度。
 - 一键切换当前生效的 Key：通过 DSH 的 `llm-pi-ai` 设置把 `providers.opencode-go.apiKeyEnv` 指向对应的凭据引用，下一次模型请求生效，无需重启。
+- 添加 Key：面板内输入新的 API Key 后，通过 `remote.credentials.describe` 重新读取槽位并把值写入第一个“未配置且可写”的槽位；所有槽位已占用时安全报错，绝不覆盖已有槽位。
+- 给任意 Key（包括当前生效的 Key）设置仅用于显示的别名；别名保存在浏览器 `localStorage` 的插件命名空间（`opencode-go-switcher:labels`）中，可重置。
+- 单个 Key 的额度请求失败只影响该 Key 所在行，不会让整个面板失效；只要设置可用，其他 Key 仍可切换。设置本身不可读时显示横幅并禁用切换。
 - 面板打开且页面可见时定时刷新（30 秒），可手动刷新；请求过程中不会并发重叠；关闭面板或离开时清理定时器。
-- 所有远端请求由 Host 侧同源路由代理，浏览器不接触 Key 明文；接口不返回上游原始响应和 Key 值。
+- 所有远端额度请求由 Host 侧同源路由代理；浏览器不读取凭据文件，也不持久化或记录 Key 明文。添加 Key 时输入框只在提交瞬间使用该值。
 
 ## 安装
 
@@ -23,32 +26,36 @@ D:\DSH\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop add 'link:C:/U
 
 ## 使用
 
-1. 点击对话页底部状态栏的“OpenCode Go”按钮。
-2. 面板中会列出三个 Key，以及各自剩余的五小时/每周/每月百分比和重置时间。
-3. 点击某个 Key 旁的“切换”按钮，插件会更新设置；切换成功后当前 Key 高亮，后续模型请求使用新 Key。
-4. 点击刷新按钮立即重新获取三个 Key 的用量；状态栏会显示最近刷新时间或错误信息。
-5. 点击空白处、按 Escape 或再次点击按钮关闭面板。
+1. 点击对话页底部状态栏的“OpenCode Go”按钮；面板从左上角展开。
+2. 面板中会列出基础三个 Key，以及已配置或当前生效的额外 Key，显示各自剩余的五小时/每周/每月百分比，并在每个额度后面显示对应的重置时间；每个额度旁的小圆环以绿色表示剩余可用额度、红色表示已用额度。
+3. 点击某个 Key 旁的“切换”按钮，插件会更新设置；切换成功后当前 Key 高亮，后续模型请求使用新 Key。仅这一显式按钮会调用 `settings.mutate`，插件不会自动切换 Key。
+4. 点击“添加 Key”输入新的 Key 并提交：插件重新检查六个槽位，写入第一个未配置且可写的槽位，然后刷新额度；不会切换当前 Key，也不会修改 `apiKeyEnv`。输入框在提交前清空，Key 明文不进入控制器状态、页面文本、存储或日志。
+5. 点击 Key 所在行的“重命名”可设置显示别名（最长 32 个字符）；别名仅用于区分 Key，不改变凭据、当前 Key 或设置，可点击“重置名称”恢复显示引用名。
+6. 点击刷新按钮立即重新获取所有已配置 Key 的用量；状态栏会显示最近刷新时间或错误信息。
+7. 点击空白处、按 Escape 或再次点击按钮关闭面板。重命名输入框内按 Escape 只取消重命名。
 
-三个 Key 可能属于不同的 OpenCode 账户/工作区，Go 额度彼此独立，因此插件分别展示，不做求和。OpenCode Go 的额度窗口为：五小时滚动窗口（占月度额度的 20%）、每周窗口（占月度额度的 50%）和月度周期；百分比是该周期的**已用比例**，界面显示的剩余比例为 `100 - 已用百分比`。
+六个 Key 可能属于不同的 OpenCode 账户/工作区，Go 额度彼此独立，因此插件分别展示，不做求和。OpenCode Go 的额度窗口为：五小时滚动窗口（占月度额度的 20%）、每周窗口（占月度额度的 50%）和月度周期；百分比是该周期的**已用比例**，界面显示的剩余比例为 `100 - 已用百分比`。
 
 ## 安全与隐私
 
 - 浏览器只请求同源地址 `GET /opencode-go-usage`，该路由只允许 GET，不接受客户端传入的上游 URL 或凭据引用，不添加 CORS 头。
-- Host 仅通过 `ctx.credentials.resolve(ref)` 读取三个白名单引用，每个请求实时解析；Key 只发送给 `https://opencode.ai/inference/go/v1/usage`。
-- 路由只返回清洗后的 `rolling`/`weekly`/`monthly` 的 `status`、`percent`、`resetsAt`，不返回 Key、上游原始响应或任意未知字段。
-- 客户端不读取凭据文件，不把 Key 或凭据写入浏览器存储、DOM 或日志；切换 Key 只通过 `remote.settings.mutate` 修改 `apiKeyEnv` 引用名。
+- Host 仅通过 `ctx.credentials.resolve(ref)` 读取六个白名单引用，每个请求实时解析；Key 只发送给 `https://opencode.ai/zen/go/v1/usage`。
+- 路由只返回清洗后的 `rolling`/`weekly`/`monthly` 的 `status`、`percent`、`resetsAt`，不返回 Key、上游原始响应或任意未知字段。Host 永不读取凭据文件。
+- 客户端同样永不读取凭据文件。添加 Key 时只把用户输入的值通过 `remote.credentials.set(ref, value)` 写入第一个可用的未配置槽位；该值在提交时同步从输入框读取并清空，不进入控制器状态、React 状态、存储、标签、DOM 文本、ARIA 或日志。
+- 切换 Key 只通过 `remote.settings.mutate` 修改 `apiKeyEnv` 引用名；添加 Key 和重命名都不调用 `settings.mutate`，也不会改变 `apiKeyEnv` 或自动切换当前 Key。
+- 显示别名是非敏感数据，只保存到 `localStorage` 的 `opencode-go-switcher:labels` 命名空间（异常时回退到内存）；标签经过 trim、去控制字符和长度上限处理，由 React 作为纯文本渲染。
 
 ## 限制
 
 - OpenCode Go 当前提供的是 API Key 的 Go 用量接口，没有可用于 API Key 认证的账户余额/积分接口；本插件只显示 Go 用量，不显示账户余额。
-- 不管理 Key 的添加/删除/编辑，也不做自动轮换或并发额度汇总；只切换三个预置引用。
-- 不改变模型、地址或 provider 的其他配置；如果 `opencode-go` provider 不存在或设置不可写，界面会显示错误。
-- 上游错误码 401（Key 无效）、403（无 Go 订阅或无权限）和其他错误会以安全文案显示。
+- 不提供删除 Key、覆盖已有 Key 值或编辑已存 Key 值的功能；也不做自动轮换或并发额度汇总。重命名只改变本地显示别名。
+- 不改变模型、地址或 provider 的其他配置；如果 `opencode-go` provider 不存在或设置不可写，界面会显示错误；设置只读时仍可添加 Key（添加不修改设置）。
+- 上游错误码 401（Key 无效）、403（无 Go 订阅或无权限）和其他错误会以安全文案显示；单个 Key 的额度错误只显示在该行，不会阻断其他 Key 的切换。
 
 ## 文件
 
-- `index.js`：Host 侧路由（`/opencode-go-usage`）、凭据解析、上游请求、清洗和缓存。
-- `client.js`：浏览器侧 DSH 客户端插件（对话底栏按钮和下拉面板）。
+- `index.js`：Host 侧路由（`/opencode-go-usage`）、六个白名单引用的凭据解析、上游请求、清洗和缓存。
+- `client.js`：浏览器侧 DSH 客户端插件（对话底栏按钮、左上展开面板、添加 Key、显示别名、切换与轮询）。
 - `cordis.patch.yml`、`package.json`：DSH 本地 bundle 声明。
 - `test/host.test.mjs`、`test/client.test.mjs`：使用 Node 内置测试运行器的离线测试（注入假 fetch/时钟/定时器，不访问真实网络）。
 - `SPEC.md`、`AGENTS.md`：需求规格与开发约束。
