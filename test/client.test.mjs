@@ -47,6 +47,7 @@ const {
   createController,
   renderControl,
   computePanelPlacement,
+  createHostKeyApi,
   remainingPercent,
   formatPercentNumber,
   normalizeEntry,
@@ -162,6 +163,23 @@ function createCredentials({ initial = {}, onSet = null } = {}) {
   };
 }
 
+function createKeyApi({ onSet = null, onResolve = null } = {}) {
+  const calls = { set: [], resolve: [] };
+  return {
+    calls,
+    async set(ref, value) {
+      calls.set.push({ ref, value });
+      if (typeof onSet === 'function') return onSet(ref, value);
+      return { ok: true };
+    },
+    async resolve(ref) {
+      calls.resolve.push(ref);
+      if (typeof onResolve === 'function') return onResolve(ref);
+      return { ok: false, error: { code: 'reveal_failed' } };
+    },
+  };
+}
+
 function configuredBase(extra = {}) {
   const initial = {};
   for (const ref of BASE_REFS) initial[ref] = { configured: true, writable: true };
@@ -240,6 +258,8 @@ async function openLoaded({
   visibility = createVisibility(true),
   credentials,
   labels,
+  keyApi = createKeyApi(),
+  copyText = async () => {},
 } = {}) {
   const calls = [];
   const controller = createController({
@@ -252,11 +272,13 @@ async function openLoaded({
     visibility,
     credentials,
     labels,
+    keyApi,
+    copyText,
     clock: () => FIXED_NOW,
   });
   controller.open();
   await settle();
-  return { controller, settings, timers, visibility, calls };
+  return { controller, settings, timers, visibility, calls, keyApi };
 }
 
 function findAll(node, predicate, found = []) {
@@ -290,6 +312,8 @@ function createActions(calls = []) {
     submitAdd: record('submitAdd'),
     openAdd: record('openAdd'),
     cancelAdd: record('cancelAdd'),
+    showKey: record('showKey'),
+    copyKey: record('copyKey'),
     beginRename: record('beginRename'),
     cancelRename: record('cancelRename'),
     saveLabel: record('saveLabel'),
@@ -362,12 +386,24 @@ test('client bundle exports apply/inject and wires locale, credentials, labels, 
   const storage = createFakeStorage();
   const localStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   const originalFetch = globalThis.fetch;
+  const fetchCalls = [];
   Object.defineProperty(globalThis, 'localStorage', {
     value: storage,
     configurable: true,
     writable: true,
   });
-  globalThis.fetch = async () => okResponse(fullRefs());
+  globalThis.fetch = async (url, init = {}) => {
+    fetchCalls.push({ url, init });
+    const path = String(url).split('?')[0];
+    if (path === '/opencode-go-usage') return okResponse(fullRefs());
+    if (path === '/opencode-go-key') {
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    if (path === '/opencode-go-key-value') {
+      return { ok: true, status: 200, json: async () => ({ ok: true, value: 'sk-test-value-apply' }) };
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  };
 
   try {
     api.apply(ctx);
@@ -389,14 +425,43 @@ test('client bundle exports apply/inject and wires locale, credentials, labels, 
     assert.equal(typeof injected.controller.open, 'function');
     assert.equal(typeof injected.controller.choose, 'function');
     assert.equal(typeof injected.controller.addKey, 'function');
+    assert.equal(typeof injected.controller.showKey, 'function');
+    assert.equal(typeof injected.controller.copyKey, 'function');
     assert.equal(typeof injected.controller.saveLabel, 'function');
     assert.equal(typeof injected.controller.dispose, 'function');
 
     await injected.controller.addKey('sk-test-apply-wiring');
     assert.deepEqual(credentialsCalls.describe, [REFS]);
-    assert.equal(credentialsCalls.set.length, 1);
-    assert.equal(credentialsCalls.set[0].ref, REFS[3]);
+    assert.equal(credentialsCalls.set.length, 0, 'add must not use the browser-side credentials.set');
+    const postCall = fetchCalls.find((call) => call.init.method === 'POST');
+    assert.ok(postCall, 'add must write through the host POST route');
+    assert.equal(postCall.url, '/opencode-go-key');
+    assert.equal(postCall.init.headers['Content-Type'], 'application/json');
+    assert.equal(postCall.init.credentials, 'same-origin');
+    assert.equal(postCall.init.cache, 'no-store');
+    assert.deepEqual(JSON.parse(postCall.init.body), {
+      ref: REFS[3],
+      value: 'sk-test-apply-wiring',
+    });
     assert.equal(settingsCalls.mutate, 0, 'adding a key must not mutate settings');
+
+    // Explicit reveal goes through the host value route and clears on close.
+    injected.controller.open();
+    await settle();
+    await injected.controller.showKey(REFS[3]);
+    await settle();
+    assert.deepEqual(injected.controller.getSnapshot().revealed, {
+      ref: REFS[3],
+      value: 'sk-test-value-apply',
+      copied: false,
+    });
+    const valueCall = fetchCalls.find((call) => String(call.url).startsWith('/opencode-go-key-value'));
+    assert.ok(valueCall);
+    assert.equal(valueCall.url, `/opencode-go-key-value?ref=${encodeURIComponent(REFS[3])}`);
+    assert.equal(valueCall.init.method, 'GET');
+    assert.equal(valueCall.init.credentials, 'same-origin');
+    injected.controller.close();
+    assert.equal(injected.controller.getSnapshot().revealed, null);
 
     injected.controller.saveLabel(REFS[0], 'Mine');
     const persisted = storage.getItem(LABEL_STORAGE_KEY);
@@ -448,9 +513,25 @@ test('computePanelPlacement opens from the top-left edge and clamps inside the v
     computePanelPlacement({ left: 20, top: 800, width: 40, height: 32 }, { width: 300, height: 600 }),
     { left: 12, bottom: 12, width: 276 },
   );
+  // Before the panel height is measured, the bottom clamp alone applies; the
+  // CSS max-height keeps the first frame on screen.
   assert.deepEqual(
     computePanelPlacement({ left: 600, top: 0, width: 120, height: 32 }, { width: 1280, height: 864 }),
     { left: 360, bottom: 852, width: 360 },
+  );
+  // With a measured panel height the top edge is clamped inside the viewport.
+  assert.deepEqual(
+    computePanelPlacement({ left: 600, top: 0, width: 120, height: 32 }, { width: 1280, height: 864 }, 360, 600),
+    { left: 360, bottom: 252, width: 360 },
+  );
+  assert.deepEqual(
+    computePanelPlacement({ left: 600, top: 800, width: 120, height: 32 }, { width: 1280, height: 864 }, 360, 600),
+    { left: 360, bottom: 72, width: 360 },
+  );
+  // A viewport shorter than the panel clamps to the CSS max-height instead.
+  assert.deepEqual(
+    computePanelPlacement({ left: 100, top: 10, width: 120, height: 32 }, { width: 1280, height: 80 }, 360, 600),
+    { left: 12, bottom: 12, width: 360 },
   );
   // A zero-size rect means layout is not ready yet; keep the safe CSS fallback.
   assert.deepEqual(
@@ -465,6 +546,12 @@ test('labels, transient input, and credential helpers stay non-secret and safe',
   assert.equal(normalizeLabel('x'.repeat(60)).length, 32);
   assert.equal(normalizeLabel('   '), null);
   assert.equal(normalizeLabel(42), null);
+  // C1 controls, bidi/isolate marks, zero-width characters and the BOM are
+  // stripped instead of riding along into storage and the rendered UI.
+  assert.equal(normalizeLabel('a\u0085b\u200bc\u202ed\u2066e\u2069f\ufeffg'), 'a b c d e f g');
+  assert.equal(normalizeLabel('\u202e\u200b'), null);
+  assert.equal(normalizeLabel('plain\u00adlabel'), 'plain label');
+  assert.equal(normalizeLabel('a\u202eb'), 'a b');
 
   const input = { value: 'sk-test-transient-input' };
   assert.equal(readAndClearInput(input), 'sk-test-transient-input');
@@ -489,6 +576,8 @@ test('labels, transient input, and credential helpers stay non-secret and safe',
 
   assert.equal(mapAddError({ ok: false, error: { code: 'gateway/unavailable', message: 'SECRET' } }), 'addUnavailable');
   assert.equal(mapAddError({ ok: false, error: { code: 'credential/rejected', message: 'SECRET' } }), 'addRejected');
+  assert.equal(mapAddError({ ok: false, error: { code: 'slot_taken', message: 'SECRET' } }), 'addSlotTaken');
+  assert.equal(mapAddError({ ok: false, error: { code: 'slot_unavailable', message: 'SECRET' } }), 'addSlotTaken');
   assert.equal(mapAddError({}), 'addFailed');
   assert.equal(mapAddError(null), 'addFailed');
 });
@@ -504,9 +593,11 @@ test('adds a key into the first free writable slot without touching settings or 
   });
   const settings = createSettings({ writable: false });
   const responderCalls = [];
+  const keyApi = createKeyApi();
   const { controller, calls } = await openLoaded({
     settings,
     credentials,
+    keyApi,
     responder: async (url) => {
       responderCalls.push(url);
       const refs = fullRefs();
@@ -533,9 +624,9 @@ test('adds a key into the first free writable slot without touching settings or 
 
   const state = controller.getSnapshot();
   assert.deepEqual(credentials.calls.describe, [REFS]);
-  assert.equal(credentials.calls.set.length, 1);
-  assert.equal(credentials.calls.set[0].ref, REFS[4], 'configured and non-writable slots must be skipped');
-  assert.equal(credentials.calls.set[0].value, secret);
+  assert.equal(keyApi.calls.set.length, 1);
+  assert.equal(keyApi.calls.set[0].ref, REFS[4], 'configured and non-writable slots must be skipped');
+  assert.equal(keyApi.calls.set[0].value, secret);
   assert.equal(state.addedRef, REFS[4]);
   assert.equal(state.addError, null);
   assert.equal(state.addOpen, false);
@@ -568,7 +659,7 @@ test('add key refuses to overwrite any slot when all six are configured', async 
   const allConfigured = {};
   for (const ref of REFS) allConfigured[ref] = { configured: true, writable: true };
   const credentials = createCredentials({ initial: allConfigured });
-  const { controller, settings, calls } = await openLoaded({ credentials });
+  const { controller, settings, calls, keyApi } = await openLoaded({ credentials });
   const before = calls.length;
 
   await controller.addKey('sk-test-all-slots-full');
@@ -577,7 +668,7 @@ test('add key refuses to overwrite any slot when all six are configured', async 
   assert.equal(state.addedRef, null);
   assert.equal(state.addOpen, false);
   assert.equal(state.adding, false);
-  assert.equal(credentials.calls.set.length, 0);
+  assert.equal(keyApi.calls.set.length, 0);
   assert.equal(calls.length, before, 'all-occupied must not force a quota refresh');
   assert.equal(settings.calls.mutate.length, 0);
   assert.equal(state.settings.activeRef, REFS[0]);
@@ -628,6 +719,10 @@ test('add key maps unavailable and rejected writes to fixed safe messages', asyn
       onSet: () => ({ ok: false, error: { code: 'gateway/unavailable', message: 'SECRET-UNAVAILABLE-MESSAGE' } }),
     },
     {
+      key: 'addSlotTaken',
+      onSet: () => ({ ok: false, error: { code: 'slot_taken', message: 'SECRET-SLOT-MESSAGE' } }),
+    },
+    {
       key: 'addFailed',
       onSet: () => {
         throw new Error('SECRET-THROWN-MESSAGE');
@@ -635,8 +730,9 @@ test('add key maps unavailable and rejected writes to fixed safe messages', asyn
     },
   ];
   for (const fixture of cases) {
-    const credentials = createCredentials({ initial: configuredBase(), onSet: fixture.onSet });
-    const opened = await openLoaded({ credentials });
+    const credentials = createCredentials({ initial: configuredBase() });
+    const keyApi = createKeyApi({ onSet: fixture.onSet });
+    const opened = await openLoaded({ credentials, keyApi });
     const before = opened.calls.length;
     await opened.controller.addKey('sk-test-rejected-input');
     state = opened.controller.getSnapshot();
@@ -644,6 +740,7 @@ test('add key maps unavailable and rejected writes to fixed safe messages', asyn
     assert.equal(state.addedRef, null);
     assert.equal(state.addOpen, false);
     assert.equal(state.adding, false);
+    assert.equal(keyApi.calls.set.length, 1);
     assert.equal(opened.calls.length, before, 'a failed write must not force a quota refresh');
     assert.equal(opened.settings.calls.mutate.length, 0);
     const rendered = renderControl({

@@ -19,6 +19,9 @@ window.__ModuleLoader__.load({
     const BASE_REFS = KEY_REFS.slice(0, 3);
     const WINDOWS = ['rolling', 'weekly', 'monthly'];
     const USAGE_ROUTE = '/opencode-go-usage';
+    const KEY_SET_ROUTE = '/opencode-go-key';
+    const KEY_VALUE_ROUTE = '/opencode-go-key-value';
+    const MASKED_KEY_VALUE = '••••••••••••';
     const POLL_INTERVAL_MS = 30_000;
     const LABEL_STORAGE_KEY = 'opencode-go-switcher:labels';
     const MAX_LABEL_LENGTH = 32;
@@ -87,6 +90,16 @@ window.__ModuleLoader__.load({
         renameCancel: 'Cancel',
         renameReset: 'Reset name',
         renameResetAria: 'Reset display name for {ref}',
+        showValue: 'Show value',
+        showValueAria: 'Show value for {ref}',
+        hideValue: 'Hide value',
+        hideValueAria: 'Hide value for {ref}',
+        copyValue: 'Copy',
+        copyValueAria: 'Copy value for {ref}',
+        copied: 'Copied',
+        revealFailed: 'Could not read the key value.',
+        copyFailed: 'Could not copy to the clipboard.',
+        addSlotTaken: 'That slot was taken by another change. Try again.',
       },
       zh: {
         button: 'OpenCode Go',
@@ -151,6 +164,16 @@ window.__ModuleLoader__.load({
         renameCancel: '取消',
         renameReset: '重置名称',
         renameResetAria: '重置 {ref} 的显示名称',
+        showValue: '显示值',
+        showValueAria: '显示 {ref} 的值',
+        hideValue: '隐藏值',
+        hideValueAria: '隐藏 {ref} 的值',
+        copyValue: '复制',
+        copyValueAria: '复制 {ref} 的值',
+        copied: '已复制',
+        revealFailed: '无法读取 Key 值。',
+        copyFailed: '无法复制到剪贴板。',
+        addSlotTaken: '该槽位刚被其他更改占用，请重试。',
       },
     };
 
@@ -178,6 +201,8 @@ window.__ModuleLoader__.load({
 .ogs-row{padding:8px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.2));border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-1,rgba(127,127,127,.05))}
 .ogs-row.ogs-row-active{border-color:var(--dsw-alias-brand-primary,#4d6bfe)}
 .ogs-row-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.ogs-key-block{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:6px}
+.ogs-key-value{min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-all;padding:2px 6px;border-radius:var(--dsw-radius-sm,6px);background:var(--dsw-alias-bg-layer-1,rgba(127,127,127,.05));color:var(--dsw-alias-label-secondary,inherit);font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Consolas,monospace);font-size:11px}
 .ogs-row-title{display:flex;flex-direction:column;min-width:0;gap:1px}
 .ogs-label{min-width:0;overflow-wrap:anywhere;color:var(--dsw-alias-label-primary,inherit);font-size:12px;font-weight:600}
 .ogs-row-actions{display:flex;align-items:center;gap:4px;flex:none;flex-wrap:wrap;justify-content:flex-end}
@@ -222,12 +247,14 @@ window.__ModuleLoader__.load({
 
     /**
      * Trim, collapse whitespace/control characters and cap a non-secret display
-     * label. Returns null when nothing meaningful remains (reset to the ref).
+     * label. C0/C1 controls, DEL, bidi/isolate/zero-width format characters and
+     * the BOM are stripped so nothing invisible can ride along into storage or
+     * the rendered UI. Returns null when nothing meaningful remains.
      */
     function normalizeLabel(value) {
       if (typeof value !== 'string') return null;
       const cleaned = value
-        .replace(/[\u0000-\u001f\u007f]/g, ' ')
+        .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060\u2066-\u206f\ufeff]/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
       if (cleaned.length === 0) return null;
@@ -352,6 +379,7 @@ window.__ModuleLoader__.load({
         && typeof response.error.code === 'string'
         ? response.error.code
         : '';
+      if (code === 'slot_taken' || code === 'slot_unavailable') return 'addSlotTaken';
       if (code.includes('unavailable') || code === 'gateway/internal' || code === 'gateway/bad-request') {
         return 'addUnavailable';
       }
@@ -443,13 +471,17 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function computePanelPlacement(triggerRect, viewport, preferredWidth = 360) {
+    function computePanelPlacement(triggerRect, viewport, preferredWidth = 360, panelHeight = null) {
       if (!isRecord(triggerRect) || !isRecord(viewport)) return null;
       const viewportWidth = finiteNumber(viewport.width, 0);
       const viewportHeight = finiteNumber(viewport.height, 0);
       const width = Math.min(preferredWidth, Math.max(160, viewportWidth - 24));
       const maxLeft = Math.max(12, viewportWidth - width - 12);
-      const maxBottom = Math.max(12, viewportHeight - 12);
+      // With a measured panel height the top edge is clamped inside the
+      // viewport too; before the first measurement the CSS max-height keeps
+      // the panel on screen.
+      const usableHeight = finiteNumber(panelHeight, 0) > 0 ? panelHeight : 0;
+      const maxBottom = Math.max(12, viewportHeight - 12 - usableHeight);
       const triggerLeft = finiteNumber(triggerRect.left, 12);
       const triggerTop = finiteNumber(triggerRect.top, viewportHeight);
       const triggerWidth = finiteNumber(triggerRect.width, 0);
@@ -619,6 +651,9 @@ window.__ModuleLoader__.load({
         addError: null,
         addedRef: null,
         renamingRef: null,
+        revealed: null,
+        revealingRef: null,
+        revealError: null,
       };
     }
 
@@ -636,6 +671,20 @@ window.__ModuleLoader__.load({
       const visibility = options.visibility || defaultVisibility();
       const now = typeof options.clock === 'function' ? options.clock : () => Date.now();
       const credentials = options.credentials;
+      const keyApi = isRecord(options.keyApi)
+        && typeof options.keyApi.set === 'function'
+        && typeof options.keyApi.resolve === 'function'
+        ? options.keyApi
+        : null;
+      const copyText = typeof options.copyText === 'function'
+        ? options.copyText
+        : (value) => {
+          const clipboard = globalThis.navigator && globalThis.navigator.clipboard;
+          if (!clipboard || typeof clipboard.writeText !== 'function') {
+            return Promise.reject(new Error('clipboard unavailable'));
+          }
+          return clipboard.writeText(value);
+        };
       const labelStore = options.labels
         && typeof options.labels.load === 'function'
         && typeof options.labels.save === 'function'
@@ -821,6 +870,9 @@ window.__ModuleLoader__.load({
           addError: null,
           addedRef: null,
           renamingRef: null,
+          revealed: null,
+          revealingRef: null,
+          revealError: null,
         });
         attachVisibility();
         if (visibility.isVisible()) startPolling();
@@ -839,6 +891,9 @@ window.__ModuleLoader__.load({
           addError: null,
           addedRef: null,
           renamingRef: null,
+          revealed: null,
+          revealingRef: null,
+          revealError: null,
         });
       }
 
@@ -865,7 +920,14 @@ window.__ModuleLoader__.load({
         }
 
         settingsSequence += 1;
-        patch({ switchingRef: ref, switchError: null, notice: null });
+        patch({
+          switchingRef: ref,
+          switchError: null,
+          notice: null,
+          revealed: null,
+          revealingRef: null,
+          revealError: null,
+        });
         try {
           let described;
           try {
@@ -1004,6 +1066,63 @@ window.__ModuleLoader__.load({
         patch({ addOpen: false, addError: null });
       }
 
+      function hideKey() {
+        if (disposed) return;
+        patch({ revealed: null, revealingRef: null, revealError: null });
+      }
+
+      /**
+       * Explicit user-authorized reveal: fetch the raw value for one ref and
+       * hold it only in transient state for display. It is cleared on hide,
+       * close, switch, reopen, and dispose, and never persisted or logged.
+       */
+      async function showKey(ref) {
+        if (disposed || !state.open || !KEY_REFS.includes(ref)) return;
+        if (isRecord(state.revealed) && state.revealed.ref === ref) {
+          hideKey();
+          return;
+        }
+        if (state.revealingRef !== null) return;
+        patch({ revealed: null, revealingRef: ref, revealError: null });
+        let response = null;
+        if (keyApi !== null) {
+          try {
+            response = await keyApi.resolve(ref);
+          } catch {
+            response = null;
+          }
+        }
+        if (disposed || !state.open) return;
+        const value = isRecord(response)
+          && response.ok === true
+          && typeof response.value === 'string'
+          ? response.value
+          : null;
+        if (value === null) {
+          patch({ revealed: null, revealingRef: null, revealError: { ref, key: 'revealFailed' } });
+          return;
+        }
+        patch({ revealed: { ref, value, copied: false }, revealingRef: null, revealError: null });
+      }
+
+      async function copyKey(ref) {
+        if (disposed) return;
+        const revealed = state.revealed;
+        if (!isRecord(revealed) || revealed.ref !== ref || typeof revealed.value !== 'string') return;
+        try {
+          await copyText(revealed.value);
+        } catch {
+          if (!disposed) patch({ revealError: { ref, key: 'copyFailed' } });
+          return;
+        }
+        if (!disposed && isRecord(state.revealed) && state.revealed.ref === ref) {
+          const revealError = isRecord(state.revealError) && state.revealError.ref === ref
+            ? null
+            : state.revealError;
+          patch({ revealed: { ...state.revealed, copied: true }, revealError });
+        }
+      }
+
       async function addKey(rawValue) {
         if (disposed || state.adding) return;
         const value = typeof rawValue === 'string' ? rawValue.trim() : '';
@@ -1036,10 +1155,12 @@ window.__ModuleLoader__.load({
           }
 
           let response = null;
-          try {
-            response = await credentials.set(ref, value);
-          } catch {
-            response = null;
+          if (keyApi !== null) {
+            try {
+              response = await keyApi.set(ref, value);
+            } catch {
+              response = null;
+            }
           }
           if (disposed) return;
           if (!isRecord(response) || response.ok !== true) {
@@ -1085,6 +1206,9 @@ window.__ModuleLoader__.load({
         addKey,
         openAdd,
         cancelAdd,
+        showKey,
+        hideKey,
+        copyKey,
         beginRename,
         cancelRename,
         saveLabel,
@@ -1156,18 +1280,29 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function renderQuotaRow(ref, state, actions, t) {
+    function renderQuotaRow(ref, state, actions, t, renameRefs, restoreRename) {
       const entry = state.refs ? state.refs[ref] : null;
       const active = state.settings.status === 'ready' && state.settings.activeRef === ref;
       const switching = state.switchingRef === ref;
+      const rowUnconfigured = entry !== null && entry.configured === false;
+      const rowConfigured = entry !== null && entry.configured !== false;
+      // A known-unconfigured slot must never be switched to: an empty ref
+      // would break model calls. Rows without quota data stay switchable so
+      // a failed quota load cannot block switching.
       const canSwitch = state.settings.status === 'ready'
         && state.settings.writable
-        && state.switchingRef === null;
+        && state.switchingRef === null
+        && !rowUnconfigured;
       const rowClass = active ? 'ogs-row ogs-row-active' : 'ogs-row';
       const customLabel = isRecord(state.labels) && typeof state.labels[ref] === 'string'
         ? state.labels[ref]
         : null;
       const editing = state.renamingRef === ref;
+      const revealed = isRecord(state.revealed) && state.revealed.ref === ref ? state.revealed : null;
+      const revealing = state.revealingRef === ref;
+      const revealError = isRecord(state.revealError) && state.revealError.ref === ref
+        ? state.revealError
+        : null;
 
       let body;
       if (entry === null) {
@@ -1198,7 +1333,8 @@ window.__ModuleLoader__.load({
             const input = event.currentTarget && event.currentTarget.elements
               ? event.currentTarget.elements.ogsLabel
               : null;
-            actions.saveLabel(ref, input && typeof input.value === 'string' ? input.value : '');
+            const value = input && typeof input.value === 'string' ? input.value : '';
+            if (actions.saveLabel(ref, value) === true) restoreRename(ref);
           },
         },
           h('label', { className: 'ogs-note', htmlFor: `ogs-label-${ref}` }, t('renameLabel', { ref })),
@@ -1218,21 +1354,68 @@ window.__ModuleLoader__.load({
                 event.preventDefault();
                 event.stopPropagation();
                 actions.cancelRename();
+                restoreRename(ref);
               }
             },
           }),
           h('div', { className: 'ogs-form-actions' },
             h('button', { type: 'submit', className: 'ogs-add-btn' }, t('renameSave')),
-            h('button', { type: 'button', className: 'ogs-add-btn', onClick: actions.cancelRename }, t('renameCancel')),
+            h('button', {
+              type: 'button',
+              className: 'ogs-add-btn',
+              onClick: () => {
+                actions.cancelRename();
+                restoreRename(ref);
+              },
+            }, t('renameCancel')),
             customLabel
               ? h('button', {
                 type: 'button',
                 className: 'ogs-add-btn',
-                onClick: () => actions.resetLabel(ref),
+                onClick: () => {
+                  actions.resetLabel(ref);
+                  restoreRename(ref);
+                },
               }, t('renameReset'))
               : null,
           ),
         )
+        : null;
+
+      // The value is masked by default; the raw value renders only after an
+      // explicit Show click and lives exclusively in transient state.
+      const keyBlock = rowConfigured
+        ? h('div', { className: 'ogs-key-block' },
+            revealed !== null && typeof revealed.value === 'string'
+              ? [
+                h('code', { className: 'ogs-key-value' }, revealed.value),
+                h('button', {
+                  type: 'button',
+                  className: 'ogs-text-btn',
+                  'aria-label': t('copyValueAria', { ref }),
+                  onClick: () => actions.copyKey(ref),
+                }, revealed.copied ? t('copied') : t('copyValue')),
+                h('button', {
+                  type: 'button',
+                  className: 'ogs-text-btn',
+                  'aria-label': t('hideValueAria', { ref }),
+                  onClick: () => actions.showKey(ref),
+                }, t('hideValue')),
+              ]
+              : [
+                h('code', { className: 'ogs-key-value', 'aria-hidden': 'true' }, MASKED_KEY_VALUE),
+                h('button', {
+                  type: 'button',
+                  className: 'ogs-text-btn',
+                  'aria-label': t('showValueAria', { ref }),
+                  disabled: state.revealingRef !== null,
+                  onClick: () => actions.showKey(ref),
+                }, t('showValue')),
+              ])
+        : null;
+
+      const revealErrorNode = revealError !== null
+        ? h('div', { className: 'ogs-error' }, t(revealError.key === 'copyFailed' ? 'copyFailed' : 'revealFailed'))
         : null;
 
       return h('div', { className: rowClass, role: 'listitem', key: ref },
@@ -1248,6 +1431,7 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 className: 'ogs-text-btn',
                 'aria-label': t('renameAria', { ref }),
+                ref: renameRefs ? (el) => { renameRefs[ref] = el; } : undefined,
                 onClick: () => actions.beginRename(ref),
               }, t('rename')),
             !editing && customLabel
@@ -1255,7 +1439,10 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 className: 'ogs-text-btn',
                 'aria-label': t('renameResetAria', { ref }),
-                onClick: () => actions.resetLabel(ref),
+                onClick: () => {
+                  actions.resetLabel(ref);
+                  restoreRename(ref);
+                },
               }, t('renameReset'))
               : null,
             h('button', {
@@ -1264,16 +1451,38 @@ window.__ModuleLoader__.load({
               disabled: !canSwitch || active,
               'aria-label': t('switchAria', { ref }),
               onClick: () => actions.choose(ref),
-            }, switching ? t('switching') : active ? t('active') : t('switch')),
+            }, switching ? t('switching') : active ? t('active') : rowUnconfigured ? t('notConfigured') : t('switch')),
           ),
         ),
         renameForm,
+        keyBlock,
+        revealErrorNode,
         body,
       );
     }
 
-    function renderControl({ state, actions, t, wide, panelPlacement, triggerRef, addInputRef }) {
+    function renderControl({
+      state,
+      actions,
+      t,
+      wide,
+      panelPlacement,
+      triggerRef,
+      addInputRef,
+      panelRef,
+      addButtonRef,
+      renameButtonRefs,
+      focusRestore,
+    }) {
       const tr = resolveT(t);
+      const restore = isRecord(focusRestore) ? focusRestore : null;
+      const restoreRename = (ref) => {
+        if (restore && typeof restore.rename === 'function') restore.rename(ref);
+      };
+      const restoreAdd = () => {
+        if (restore && typeof restore.add === 'function') restore.add();
+      };
+      const renameRefs = isRecord(renameButtonRefs) ? renameButtonRefs : null;
       const messages = [];
       const settings = state.settings;
       const allConfigured = allSlotsConfigured(state);
@@ -1324,6 +1533,7 @@ window.__ModuleLoader__.load({
         id: 'ogs-panel',
         className: 'ogs-panel',
         role: 'dialog',
+        ref: panelRef,
         style: panelStyle,
         'aria-label': tr('title'),
       },
@@ -1346,7 +1556,7 @@ window.__ModuleLoader__.load({
           : null,
         h('div', { className: 'ogs-list', role: 'list' },
           KEY_REFS.filter((ref) => rowVisible(ref, state))
-            .map((ref) => renderQuotaRow(ref, state, actions, tr)),
+            .map((ref) => renderQuotaRow(ref, state, actions, tr, renameRefs, restoreRename)),
         ),
         h('div', { className: 'ogs-add' },
           state.addOpen && !allConfigured
@@ -1356,7 +1566,8 @@ window.__ModuleLoader__.load({
                 event.preventDefault();
                 if (state.adding) return;
                 const input = addInputRef ? addInputRef.current : null;
-                actions.submitAdd(readAndClearInput(input));
+                const value = readAndClearInput(input);
+                Promise.resolve(actions.submitAdd(value)).then(restoreAdd, restoreAdd);
               },
             },
               h('label', { className: 'ogs-note', htmlFor: 'ogs-add-key' }, tr('addKeyLabel')),
@@ -1382,6 +1593,7 @@ window.__ModuleLoader__.load({
                   onClick: () => {
                     clearInput(addInputRef ? addInputRef.current : null);
                     actions.cancelAdd();
+                    restoreAdd();
                   },
                 }, tr('addKeyCancel')),
               ),
@@ -1389,6 +1601,7 @@ window.__ModuleLoader__.load({
             : h('button', {
               type: 'button',
               className: 'ogs-add-btn',
+              ref: addButtonRef,
               disabled: allConfigured || state.adding,
               title: allConfigured ? tr('allSlotsFilled') : undefined,
               onClick: actions.openAdd,
@@ -1406,7 +1619,12 @@ window.__ModuleLoader__.load({
           type: 'button',
           ref: triggerRef,
           className: 'ogs-trigger',
-          onClick: actions.toggle,
+          onClick: () => {
+            // Toggling closed from the trigger must clear the transient Add
+            // input too; the outside-pointer handler cannot see this click.
+            if (state.open) clearInput(addInputRef ? addInputRef.current : null);
+            actions.toggle();
+          },
           'aria-label': tr('triggerAria'),
           'aria-haspopup': 'dialog',
           'aria-expanded': state.open,
@@ -1430,7 +1648,10 @@ window.__ModuleLoader__.load({
       );
       const rootRef = React.useRef(null);
       const triggerRef = React.useRef(null);
+      const panelRef = React.useRef(null);
       const addInputRef = React.useRef(null);
+      const addButtonRef = React.useRef(null);
+      const renameButtonRefs = React.useRef({});
       const [panelPlacement, setPanelPlacement] = React.useState(null);
       const closeAndFocus = React.useCallback(() => {
         clearInput(addInputRef.current);
@@ -1438,6 +1659,17 @@ window.__ModuleLoader__.load({
         const trigger = triggerRef.current;
         if (trigger && typeof trigger.focus === 'function') trigger.focus();
       }, [controller]);
+      const focusRestore = React.useMemo(() => {
+        const focusElement = (element) => {
+          if (element && typeof element.focus === 'function') element.focus();
+        };
+        return {
+          // After a successful add the Add button may be gone (all slots
+          // configured); fall back to the trigger to keep keyboard focus.
+          add: () => focusElement(addButtonRef.current || triggerRef.current),
+          rename: (ref) => focusElement(renameButtonRefs.current[ref]),
+        };
+      }, []);
 
       React.useLayoutEffect(() => {
         if (!state.open) {
@@ -1448,15 +1680,19 @@ window.__ModuleLoader__.load({
           if (!rootRef.current || typeof window === 'undefined') return;
           const triggerEl = rootRef.current.querySelector('.ogs-trigger');
           if (!triggerEl) return;
+          const panelEl = panelRef.current;
+          const panelHeight = panelEl && panelEl.offsetHeight > 0 ? panelEl.offsetHeight : null;
           setPanelPlacement(computePanelPlacement(
             triggerEl.getBoundingClientRect(),
             { width: window.innerWidth, height: window.innerHeight },
+            360,
+            panelHeight,
           ));
         };
         update();
         window.addEventListener('resize', update);
         return () => window.removeEventListener('resize', update);
-      }, [state.open]);
+      }, [state]);
 
       React.useEffect(() => {
         if (!state.open) return undefined;
@@ -1488,6 +1724,8 @@ window.__ModuleLoader__.load({
         submitAdd: controller.addKey,
         openAdd: controller.openAdd,
         cancelAdd: controller.cancelAdd,
+        showKey: controller.showKey,
+        copyKey: controller.copyKey,
         beginRename: controller.beginRename,
         cancelRename: controller.cancelRename,
         saveLabel: controller.saveLabel,
@@ -1502,8 +1740,70 @@ window.__ModuleLoader__.load({
         panelPlacement,
         triggerRef,
         addInputRef,
+        panelRef,
+        addButtonRef,
+        renameButtonRefs: renameButtonRefs.current,
+        focusRestore,
       });
       return h('div', { ref: rootRef, style: { display: 'contents' } }, element);
+    }
+
+    /**
+     * Host-mediated key writes and reveals. Values cross the wire only in the
+     * POST request body (add) and the GET response (explicit Show) — never in
+     * error text, storage, or logs.
+     */
+    function createHostKeyApi(fetchImpl) {
+      const requestJson = async (url, init) => {
+        let response;
+        try {
+          response = await fetchImpl(url, init);
+        } catch {
+          return { payload: null, ok: false };
+        }
+        if (!isRecord(response)) return { payload: null, ok: false };
+        let payload;
+        try {
+          payload = await response.json();
+        } catch {
+          payload = null;
+        }
+        return { payload: isRecord(payload) ? payload : null, ok: response.ok === true };
+      };
+
+      return {
+        async set(ref, value) {
+          const { payload, ok } = await requestJson(KEY_SET_ROUTE, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            credentials: 'same-origin',
+            cache: 'no-store',
+            body: JSON.stringify({ ref, value }),
+          });
+          if (!ok || payload === null || payload.ok !== true) {
+            const code = payload !== null && typeof payload.errorCode === 'string'
+              ? payload.errorCode
+              : 'request_failed';
+            return { ok: false, error: { code, message: 'Key write failed' } };
+          }
+          return { ok: true };
+        },
+        async resolve(ref) {
+          const { payload, ok } = await requestJson(
+            `${KEY_VALUE_ROUTE}?ref=${encodeURIComponent(ref)}`,
+            {
+              method: 'GET',
+              headers: { Accept: 'application/json' },
+              credentials: 'same-origin',
+              cache: 'no-store',
+            },
+          );
+          if (ok && payload !== null && payload.ok === true && typeof payload.value === 'string') {
+            return { ok: true, value: payload.value };
+          }
+          return { ok: false, error: { code: 'reveal_failed' } };
+        },
+      };
     }
 
     const inject = ['slots', 'locale', 'remote', 'remote.settings', 'remote.credentials'];
@@ -1517,8 +1817,8 @@ window.__ModuleLoader__.load({
         },
         credentials: {
           describe: (refs) => ctx.remote.credentials.describe(refs),
-          set: (ref, value) => ctx.remote.credentials.set(ref, value),
         },
+        keyApi: createHostKeyApi((url, init) => globalThis.fetch(url, init)),
         labels: createLabelStore(),
       });
       ctx.effect(() => () => controller.dispose(), 'opencode-go-switcher: controller');
@@ -1535,6 +1835,7 @@ window.__ModuleLoader__.load({
       createController,
       renderControl,
       computePanelPlacement,
+      createHostKeyApi,
       remainingPercent,
       formatPercentNumber,
       normalizeEntry,

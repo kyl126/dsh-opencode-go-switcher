@@ -1,15 +1,27 @@
 /**
  * Host half of the opencode-go-switcher bundle.
  *
- * Registers one same-origin, exact GET route that reports each OpenCode Go
- * credential's usage. Credential values are resolved through `ctx.credentials`
- * per request and only ever sent to the upstream usage endpoint; they are
- * never returned, cached, or logged.
+ * Registers three same-origin, exact routes:
+ * - GET  /opencode-go-usage      — sanitized usage per allowlisted credential.
+ * - POST /opencode-go-key        — writes one key into a free allowlisted slot.
+ * - GET  /opencode-go-key-value  — the single explicit, user-authorized
+ *   exception that returns a raw credential value (only after an explicit
+ *   Show click on the matching row).
+ *
+ * Usage credentials are resolved through `ctx.credentials` per request and
+ * only ever sent to the upstream usage endpoint. Add writes pass the value
+ * only to `ctx.credentials.set` and never echo it back; the value route
+ * echoes nothing but the value the user explicitly asked to reveal. Values
+ * are never logged or cached by the host.
  */
 
 export const inject = ['webServer', 'credentials', 'connection']
 
 const ROUTE_PATH = '/opencode-go-usage'
+const KEY_SET_ROUTE = '/opencode-go-key'
+const KEY_VALUE_ROUTE = '/opencode-go-key-value'
+const KEY_BODY_LIMIT_BYTES = 16 * 1024
+const KEY_VALUE_LIMIT_CHARS = 4096
 const USAGE_URL = 'https://opencode.ai/zen/go/v1/usage'
 const USER_AGENT = 'opencode-go-switcher/0.1'
 const UPSTREAM_TIMEOUT_MS = 10_000
@@ -52,26 +64,50 @@ export function apply(ctx, config = {}) {
   }
 
   ctx.effect(
-    () => ctx.webServer.register({
-      kind: 'exact',
-      path: ROUTE_PATH,
-      handler: (req, res) => handleRequest(ctx, cache, deps, req, res),
-    }),
-    'opencode-go-switcher: /opencode-go-usage route',
+    () => {
+      const disposeUsage = ctx.webServer.register({
+        kind: 'exact',
+        path: ROUTE_PATH,
+        handler: (req, res) => handleRequest(ctx, cache, deps, req, res),
+      })
+      const disposeAdd = ctx.webServer.register({
+        kind: 'exact',
+        path: KEY_SET_ROUTE,
+        handler: (req, res) => handleAddKey(ctx, req, res),
+      })
+      const disposeValue = ctx.webServer.register({
+        kind: 'exact',
+        path: KEY_VALUE_ROUTE,
+        handler: (req, res) => handleKeyValue(ctx, req, res),
+      })
+      return () => {
+        if (typeof disposeUsage === 'function') disposeUsage()
+        if (typeof disposeAdd === 'function') disposeAdd()
+        if (typeof disposeValue === 'function') disposeValue()
+      }
+    },
+    'opencode-go-switcher: routes',
   )
+}
+
+/**
+ * Reject a request whose connection is not trusted. Returns true when the
+ * response has already been written.
+ */
+function rejectUntrusted(ctx, req, res) {
+  const rejection = ctx.connection.requestRejection(req)
+  if (rejection === undefined) return false
+  sendJson(res, rejection, {
+    ok: false,
+    errorCode: rejection === 401 ? 'unauthenticated' : 'forbidden',
+    error: rejection === 401 ? 'Unauthorized' : 'Forbidden',
+  })
+  return true
 }
 
 async function handleRequest(ctx, cache, deps, req, res) {
   try {
-    const rejection = ctx.connection.requestRejection(req)
-    if (rejection !== undefined) {
-      sendJson(res, rejection, {
-        ok: false,
-        errorCode: rejection === 401 ? 'unauthenticated' : 'forbidden',
-        error: rejection === 401 ? 'Unauthorized' : 'Forbidden',
-      })
-      return
-    }
+    if (rejectUntrusted(ctx, req, res)) return
 
     if (req.method !== 'GET') {
       sendJson(res, 405, { ok: false, errorCode: 'method_not_allowed', error: 'Method not allowed' }, { Allow: 'GET' })
@@ -97,6 +133,149 @@ async function handleRequest(ctx, cache, deps, req, res) {
     sendJson(res, 200, { ok: true, refs })
   } catch {
     sendJson(res, 500, { ok: false, errorCode: 'internal_error', error: 'Internal error' })
+  }
+}
+
+/**
+ * POST /opencode-go-key — write one key into a free allowlisted slot.
+ * The value crosses only into `ctx.credentials.set`; the response never
+ * echoes it, and every error payload is a fixed, non-sensitive string.
+ */
+async function handleAddKey(ctx, req, res) {
+  try {
+    if (rejectUntrusted(ctx, req, res)) return
+
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { ok: false, errorCode: 'method_not_allowed', error: 'Method not allowed' }, { Allow: 'POST' })
+      return
+    }
+
+    const url = new URL(req.url ?? '/', 'http://localhost')
+    if (url.pathname !== KEY_SET_ROUTE) {
+      sendJson(res, 404, { ok: false, errorCode: 'not_found', error: 'Not found' })
+      return
+    }
+
+    const body = await readJsonBody(req, KEY_BODY_LIMIT_BYTES)
+    if (body.tooLarge) {
+      sendJson(res, 413, { ok: false, errorCode: 'payload_too_large', error: 'Request body too large' })
+      return
+    }
+    if (!body.valid || !isRecord(body.payload)) {
+      sendJson(res, 400, { ok: false, errorCode: 'bad_request', error: 'Bad request' })
+      return
+    }
+
+    const ref = body.payload.ref
+    const value = body.payload.value
+    if (typeof ref !== 'string' || !CREDENTIAL_REFS.includes(ref)) {
+      sendJson(res, 400, { ok: false, errorCode: 'bad_request', error: 'Bad request' })
+      return
+    }
+    if (typeof value !== 'string' || value.length === 0 || value.length > KEY_VALUE_LIMIT_CHARS) {
+      sendJson(res, 400, { ok: false, errorCode: 'bad_request', error: 'Bad request' })
+      return
+    }
+
+    // Re-check the slot host-side so a client that raced another writer can
+    // never overwrite a configured or non-writable slot.
+    let info = null
+    try {
+      info = await ctx.credentials.describe(ref)
+    } catch {
+      info = null
+    }
+    if (!isRecord(info)) {
+      sendJson(res, 500, { ok: false, errorCode: 'credential_error', error: 'Credential resolution failed' })
+      return
+    }
+    if (info.configured === true) {
+      sendJson(res, 409, { ok: false, errorCode: 'slot_taken', error: 'Slot is already configured' })
+      return
+    }
+    if (info.writable !== true) {
+      sendJson(res, 409, { ok: false, errorCode: 'slot_unavailable', error: 'Slot is not writable' })
+      return
+    }
+
+    try {
+      await ctx.credentials.set(ref, value)
+    } catch {
+      sendJson(res, 500, { ok: false, errorCode: 'credential_rejected', error: 'The credentials service rejected the key' })
+      return
+    }
+
+    // Success carries no payload beyond ok; the value is never echoed.
+    sendJson(res, 200, { ok: true })
+  } catch {
+    sendJson(res, 500, { ok: false, errorCode: 'internal_error', error: 'Internal error' })
+  }
+}
+
+/**
+ * GET /opencode-go-key-value — the explicit, user-authorized exception:
+ * the only response that may carry a credential value, and only for the one
+ * allowlisted ref the user clicked "Show" on.
+ */
+async function handleKeyValue(ctx, req, res) {
+  try {
+    if (rejectUntrusted(ctx, req, res)) return
+
+    if (req.method !== 'GET') {
+      sendJson(res, 405, { ok: false, errorCode: 'method_not_allowed', error: 'Method not allowed' }, { Allow: 'GET' })
+      return
+    }
+
+    const url = new URL(req.url ?? '/', 'http://localhost')
+    if (url.pathname !== KEY_VALUE_ROUTE) {
+      sendJson(res, 404, { ok: false, errorCode: 'not_found', error: 'Not found' })
+      return
+    }
+
+    const ref = url.searchParams.get('ref')
+    if (typeof ref !== 'string' || !CREDENTIAL_REFS.includes(ref)) {
+      sendJson(res, 400, { ok: false, errorCode: 'bad_request', error: 'Bad request' })
+      return
+    }
+
+    let resolved
+    try {
+      resolved = await ctx.credentials.resolve(ref)
+    } catch {
+      sendJson(res, 500, { ok: false, errorCode: 'credential_error', error: 'Credential resolution failed' })
+      return
+    }
+
+    const value = resolved?.value
+    if (typeof value !== 'string' || value.length === 0) {
+      sendJson(res, 404, { ok: false, errorCode: 'not_configured', error: 'Key not configured' })
+      return
+    }
+    sendJson(res, 200, { ok: true, value })
+  } catch {
+    sendJson(res, 500, { ok: false, errorCode: 'internal_error', error: 'Internal error' })
+  }
+}
+
+/**
+ * Accumulate the request body up to `limitBytes` and parse it as JSON.
+ * Returns { valid: true, payload } | { invalid: true } | { tooLarge: true }.
+ */
+async function readJsonBody(req, limitBytes) {
+  const iterator = typeof req?.[Symbol.asyncIterator] === 'function' ? req : null
+  if (iterator === null) return { invalid: true }
+  const chunks = []
+  let total = 0
+  for await (const chunk of iterator) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+    total += buffer.length
+    if (total > limitBytes) return { tooLarge: true }
+    chunks.push(buffer)
+  }
+  try {
+    return { valid: true, payload: JSON.parse(Buffer.concat(chunks).toString('utf8')) }
+  } catch {
+    return { invalid: true }
   }
 }
 
@@ -201,12 +380,39 @@ function sanitizeBucket(bucket) {
     entry.status = bucket.status
   }
   entry.percent = percent
-  if (typeof bucket.resetsAt === 'string'
-    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(bucket.resetsAt)
-    && Number.isFinite(Date.parse(bucket.resetsAt))) {
-    entry.resetsAt = bucket.resetsAt
+  if (typeof bucket.resetsAt === 'string') {
+    const resetsAt = sanitizeResetsAt(bucket.resetsAt)
+    if (resetsAt !== undefined) entry.resetsAt = resetsAt
   }
   return entry
+}
+
+/**
+ * Accepts only timestamps that exist on the calendar and returns a canonical
+ * ISO string. `Date.parse` silently rolls impossible dates forward (for
+ * example 2026-02-30 becomes 2026-03-02), so validity is checked against the
+ * literal fields before the value is normalized to UTC.
+ */
+function sanitizeResetsAt(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.exec(value)
+  if (match === null) return undefined
+
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = Number(match[6])
+  if (month < 1 || month > 12 || day < 1 || hour > 23 || minute > 59 || second > 59) return undefined
+
+  // Day 0 of the following month is the last day of the literal month; the
+  // UTC constructor handles leap years, e.g. Date.UTC(2024, 2, 0) = Feb 29.
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate()
+  if (day > daysInMonth) return undefined
+
+  const parsed = Date.parse(value)
+  if (!Number.isFinite(parsed)) return undefined
+  return new Date(parsed).toISOString()
 }
 
 function failure(deps, safeError, status) {

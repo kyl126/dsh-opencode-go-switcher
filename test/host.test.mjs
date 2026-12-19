@@ -1,8 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import * as plugin from '../index.js'
 
 const ROUTE_PATH = '/opencode-go-usage'
+const KEY_SET_ROUTE = '/opencode-go-key'
+const KEY_VALUE_ROUTE = '/opencode-go-key-value'
 const USAGE_URL = 'https://opencode.ai/zen/go/v1/usage'
 const REFS = [
   'OPENCODE_GO_API_KEY',
@@ -80,10 +83,12 @@ function resolveFrom(values) {
   }
 }
 
-function createHost(resolve = async () => undefined, { responders = {}, now = () => FIXED_NOW, rejection = undefined } = {}) {
+function createHost(resolve = async () => undefined, { responders = {}, now = () => FIXED_NOW, rejection = undefined, describe = undefined, set = undefined } = {}) {
   const routes = new Map()
   const effects = []
   const calls = []
+  const setCalls = []
+  const describeCalls = []
 
   const ctx = {
     webServer: {
@@ -98,6 +103,14 @@ function createHost(resolve = async () => undefined, { responders = {}, now = ()
     credentials: {
       resolve(ref) {
         return resolve(ref)
+      },
+      describe(ref) {
+        describeCalls.push(ref)
+        return describe ? describe(ref) : Promise.resolve({ configured: false, writable: true })
+      },
+      set(ref, value) {
+        setCalls.push({ ref, value })
+        return set ? set(ref, value) : Promise.resolve()
       },
     },
     connection: {
@@ -119,6 +132,8 @@ function createHost(resolve = async () => undefined, { responders = {}, now = ()
     routes,
     effects,
     calls,
+    setCalls,
+    describeCalls,
     disposeAll() {
       while (effects.length > 0) effects.pop().dispose()
     },
@@ -146,11 +161,18 @@ function createRes() {
   }
 }
 
-async function callRoute(host, { method = 'GET', url = ROUTE_PATH } = {}) {
-  const route = host.routes.get(ROUTE_PATH)
-  assert.ok(route, 'usage route must be registered')
+async function callRoutePath(host, path, { method = 'GET', url, body } = {}) {
+  const route = host.routes.get(path)
+  assert.ok(route, `${path} route must be registered`)
+  const req = { method, url: url ?? path }
+  if (body !== undefined) {
+    const chunk = Buffer.from(body)
+    req[Symbol.asyncIterator] = async function* () {
+      yield chunk
+    }
+  }
   const res = createRes()
-  await route.handler({ method, url }, res)
+  await route.handler(req, res)
   assert.equal(res.ended, true, 'handler must end the response')
   let json
   try {
@@ -159,6 +181,10 @@ async function callRoute(host, { method = 'GET', url = ROUTE_PATH } = {}) {
     // Some assertions intentionally inspect non-JSON or empty bodies directly.
   }
   return { status: res.statusCode, headers: res.headers, body: res.body, json }
+}
+
+async function callRoute(host, { method = 'GET', url = ROUTE_PATH } = {}) {
+  return callRoutePath(host, ROUTE_PATH, { method, url })
 }
 
 // ---------------------------------------------------------------------------
@@ -202,21 +228,23 @@ function assertFailure(entry, status, errorCode, error) {
 // Plugin shape and lifecycle
 // ---------------------------------------------------------------------------
 
-test('exports the host plugin entry and registers the exact usage route with a disposer', () => {
+test('exports the host plugin entry and registers the three exact routes with disposers', () => {
   assert.deepEqual(Object.keys(plugin).sort(), ['apply', 'inject'])
   assert.deepEqual(plugin.inject, ['webServer', 'credentials', 'connection'])
   assert.equal(typeof plugin.apply, 'function')
 
   const host = createHost()
-  assert.deepEqual([...host.routes.keys()], [ROUTE_PATH])
-  const route = host.routes.get(ROUTE_PATH)
-  assert.equal(route.kind, 'exact')
-  assert.equal(route.path, ROUTE_PATH)
-  assert.equal(typeof route.handler, 'function')
+  assert.deepEqual([...host.routes.keys()].sort(), [KEY_SET_ROUTE, KEY_VALUE_ROUTE, ROUTE_PATH].sort())
+  for (const path of [ROUTE_PATH, KEY_SET_ROUTE, KEY_VALUE_ROUTE]) {
+    const route = host.routes.get(path)
+    assert.equal(route.kind, 'exact')
+    assert.equal(route.path, path)
+    assert.equal(typeof route.handler, 'function')
+  }
   assert.equal(host.effects.length, 1)
 
   host.disposeAll()
-  assert.equal(host.routes.size, 0, 'unloading must unregister the route')
+  assert.equal(host.routes.size, 0, 'unloading must unregister every route')
   assert.equal(host.effects.length, 0)
 })
 
@@ -326,6 +354,60 @@ test('drops disallowed statuses and malformed reset times from usage buckets', a
     monthly: { percent: 33 },
   })
   assertNoLeak(result, [echoed])
+})
+
+test('rejects calendar-impossible reset times instead of rolling them forward', async () => {
+  const impossible = [
+    '2026-02-30T00:00:00Z',
+    '2026-04-31T12:00:00.000Z',
+    '2025-02-29T08:15:00Z',
+    '2026-00-10T00:00:00Z',
+    '2026-12-32T00:00:00Z',
+    '2026-01-01T24:00:00Z',
+    '2026-01-01T00:60:00Z',
+  ]
+  for (const resetsAt of impossible) {
+    const host = createHost(resolveFrom(KEYS), {
+      responders: {
+        [KEYS[REFS[0]]]: upstreamJson(200, { usage: { rolling: { status: 'ok', percent: 11, resetsAt } } }),
+        [KEYS[REFS[1]]]: upstreamJson(200, { usage: makeUsage() }),
+        [KEYS[REFS[2]]]: upstreamJson(200, { usage: makeUsage() }),
+      },
+    })
+    const result = await callRoute(host)
+    assert.equal(result.json.refs[REFS[0]].usage.rolling.resetsAt, undefined)
+  }
+})
+
+test('normalizes valid reset times to canonical UTC ISO strings', async () => {
+  const cases = [
+    ['2024-02-29T23:59:59Z', '2024-02-29T23:59:59.000Z'],
+    ['2026-01-31T07:00:00+08:00', '2026-01-30T23:00:00.000Z'],
+    ['2026-12-31T23:59:59.999Z', '2026-12-31T23:59:59.999Z'],
+  ]
+  for (const [input, expected] of cases) {
+    const host = createHost(resolveFrom(KEYS), {
+      responders: {
+        [KEYS[REFS[0]]]: upstreamJson(200, { usage: { rolling: { status: 'ok', percent: 11, resetsAt: input } } }),
+        [KEYS[REFS[1]]]: upstreamJson(200, { usage: makeUsage() }),
+        [KEYS[REFS[2]]]: upstreamJson(200, { usage: makeUsage() }),
+      },
+    })
+    const result = await callRoute(host)
+    assert.equal(result.json.refs[REFS[0]].usage.rolling.resetsAt, expected)
+  }
+})
+
+test('host and client allowlists stay in sync', () => {
+  const hostSource = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  const clientSource = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const extract = (source, name) => {
+    const match = new RegExp(`const\\s+${name}\\s*=\\s*\\[([^\\]]+)\\]`).exec(source)
+    assert.ok(match, `expected const ${name} in plugin source`)
+    return [...match[1].matchAll(/'([^']+)'/g)].map((found) => found[1])
+  }
+  assert.deepEqual(extract(hostSource, 'CREDENTIAL_REFS'), REFS)
+  assert.deepEqual(extract(clientSource, 'KEY_REFS'), REFS)
 })
 
 // ---------------------------------------------------------------------------
@@ -547,6 +629,157 @@ test('answers unexpected top-level failures with a generic 500', async () => {
   assert.equal(result.body, '{"ok":false,"errorCode":"internal_error","error":"Internal error"}')
   assert.equal(host.calls.length, 0)
   assertNoLeak(result, [...Object.values(KEYS), 'TypeError', '    at'])
+})
+
+// ---------------------------------------------------------------------------
+// Add-key route
+// ---------------------------------------------------------------------------
+
+test('add-key writes into a free slot through credentials.set and never echoes the value', async () => {
+  const value = 'sk-test-new-key-6f0a1b2c'
+  const host = createHost(resolveFrom(KEYS))
+  const result = await callRoutePath(host, KEY_SET_ROUTE, {
+    method: 'POST',
+    body: JSON.stringify({ ref: REFS[3], value }),
+  })
+  assertJsonHeaders(result, 200)
+  assertNoCors(result)
+  assert.deepEqual(result.json, { ok: true })
+  assert.deepEqual(host.describeCalls, [REFS[3]], 'the host re-checks the slot before writing')
+  assert.deepEqual(host.setCalls, [{ ref: REFS[3], value }])
+  assertNoLeak(result, [value])
+})
+
+test('add-key refuses non-allowlisted refs, malformed bodies, and oversized payloads', async () => {
+  const host = createHost(resolveFrom(KEYS))
+
+  const disallowed = await callRoutePath(host, KEY_SET_ROUTE, {
+    method: 'POST',
+    body: JSON.stringify({ ref: 'OTHER_REF', value: 'sk-x' }),
+  })
+  assertJsonHeaders(disallowed, 400)
+  assert.deepEqual(disallowed.json, { ok: false, errorCode: 'bad_request', error: 'Bad request' })
+
+  const invalidJson = await callRoutePath(host, KEY_SET_ROUTE, { method: 'POST', body: '{nope' })
+  assertJsonHeaders(invalidJson, 400)
+  assert.deepEqual(invalidJson.json, { ok: false, errorCode: 'bad_request', error: 'Bad request' })
+
+  const tooLarge = await callRoutePath(host, KEY_SET_ROUTE, {
+    method: 'POST',
+    body: JSON.stringify({ ref: REFS[3], value: 'x'.repeat(16 * 1024) }),
+  })
+  assertJsonHeaders(tooLarge, 413)
+  assert.deepEqual(tooLarge.json, { ok: false, errorCode: 'payload_too_large', error: 'Request body too large' })
+
+  assert.deepEqual(host.setCalls, [], 'no write may happen for rejected requests')
+})
+
+test('add-key refuses to overwrite configured or non-writable slots', async () => {
+  const host = createHost(resolveFrom(KEYS), {
+    describe: (ref) => {
+      if (ref === REFS[0]) return Promise.resolve({ configured: true, writable: true })
+      if (ref === REFS[1]) return Promise.resolve({ configured: false, writable: false })
+      return Promise.resolve({ configured: false, writable: true })
+    },
+  })
+
+  const taken = await callRoutePath(host, KEY_SET_ROUTE, {
+    method: 'POST',
+    body: JSON.stringify({ ref: REFS[0], value: 'sk-test-taken-111111' }),
+  })
+  assertJsonHeaders(taken, 409)
+  assert.deepEqual(taken.json, { ok: false, errorCode: 'slot_taken', error: 'Slot is already configured' })
+
+  const unwritable = await callRoutePath(host, KEY_SET_ROUTE, {
+    method: 'POST',
+    body: JSON.stringify({ ref: REFS[1], value: 'sk-test-unwritable-2222' }),
+  })
+  assertJsonHeaders(unwritable, 409)
+  assert.deepEqual(unwritable.json, { ok: false, errorCode: 'slot_unavailable', error: 'Slot is not writable' })
+
+  assert.deepEqual(host.setCalls, [])
+})
+
+test('add-key maps credentials service failures to safe errors and is POST-only', async () => {
+  const host = createHost(resolveFrom(KEYS), {
+    set: () => Promise.reject(new Error('backend failure')),
+  })
+
+  const rejected = await callRoutePath(host, KEY_SET_ROUTE, {
+    method: 'POST',
+    body: JSON.stringify({ ref: REFS[3], value: 'sk-test-rejected-3333' }),
+  })
+  assertJsonHeaders(rejected, 500)
+  assert.deepEqual(rejected.json, { ok: false, errorCode: 'credential_rejected', error: 'The credentials service rejected the key' })
+
+  const notPost = await callRoutePath(host, KEY_SET_ROUTE, { method: 'GET' })
+  assert.equal(notPost.status, 405)
+  assert.equal(notPost.headers.allow, 'POST')
+  assertNoCors(notPost)
+})
+
+test('add-key and key-value routes reject untrusted connections before touching credentials', async () => {
+  const host = createHost(resolveFrom(KEYS), { rejection: 401 })
+
+  const add = await callRoutePath(host, KEY_SET_ROUTE, {
+    method: 'POST',
+    body: JSON.stringify({ ref: REFS[3], value: 'sk-test-guard-44444' }),
+  })
+  assertJsonHeaders(add, 401)
+  assert.deepEqual(add.json, { ok: false, errorCode: 'unauthenticated', error: 'Unauthorized' })
+  assert.deepEqual(host.describeCalls, [])
+  assert.deepEqual(host.setCalls, [])
+
+  const value = await callRoutePath(host, KEY_VALUE_ROUTE, { url: `${KEY_VALUE_ROUTE}?ref=${REFS[0]}` })
+  assertJsonHeaders(value, 401)
+  assert.deepEqual(value.json, { ok: false, errorCode: 'unauthenticated', error: 'Unauthorized' })
+})
+
+// ---------------------------------------------------------------------------
+// Key-value reveal route (the explicit user-authorized exception)
+// ---------------------------------------------------------------------------
+
+test('key-value reveals only the explicitly requested allowlisted ref', async () => {
+  const host = createHost(resolveFrom(KEYS))
+  const result = await callRoutePath(host, KEY_VALUE_ROUTE, { url: `${KEY_VALUE_ROUTE}?ref=${REFS[0]}` })
+  assertJsonHeaders(result, 200)
+  assertNoCors(result)
+  assert.deepEqual(result.json, { ok: true, value: KEYS[REFS[0]] })
+  assertNoLeak(result, [KEYS[REFS[1]], KEYS[REFS[2]]], 'other keys must never be revealed')
+})
+
+test('key-value refuses non-allowlisted or absent refs and unconfigured keys', async () => {
+  const host = createHost(resolveFrom(KEYS))
+
+  const bad = await callRoutePath(host, KEY_VALUE_ROUTE, { url: `${KEY_VALUE_ROUTE}?ref=NOT_A_REF` })
+  assertJsonHeaders(bad, 400)
+  assert.deepEqual(bad.json, { ok: false, errorCode: 'bad_request', error: 'Bad request' })
+
+  const absent = await callRoutePath(host, KEY_VALUE_ROUTE)
+  assertJsonHeaders(absent, 400)
+  assert.deepEqual(absent.json, { ok: false, errorCode: 'bad_request', error: 'Bad request' })
+
+  const unconfigured = await callRoutePath(host, KEY_VALUE_ROUTE, { url: `${KEY_VALUE_ROUTE}?ref=${REFS[3]}` })
+  assertJsonHeaders(unconfigured, 404)
+  assert.deepEqual(unconfigured.json, { ok: false, errorCode: 'not_configured', error: 'Key not configured' })
+})
+
+test('key-value is GET-only and the usage route never carries raw values', async () => {
+  const host = createHost(resolveFrom(KEYS), {
+    responders: {
+      [KEYS[REFS[0]]]: upstreamJson(200, { usage: makeUsage() }),
+      [KEYS[REFS[1]]]: upstreamJson(200, { usage: makeUsage() }),
+      [KEYS[REFS[2]]]: upstreamJson(200, { usage: makeUsage() }),
+    },
+  })
+
+  const notGet = await callRoutePath(host, KEY_VALUE_ROUTE, { method: 'POST', url: `${KEY_VALUE_ROUTE}?ref=${REFS[0]}` })
+  assert.equal(notGet.status, 405)
+  assert.equal(notGet.headers.allow, 'GET')
+  assertNoCors(notGet)
+
+  const usage = await callRoute(host)
+  assertNoLeak(usage, Object.values(KEYS))
 })
 
 // ---------------------------------------------------------------------------
