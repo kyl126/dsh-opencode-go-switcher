@@ -1,0 +1,535 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import * as plugin from '../index.js'
+
+const ROUTE_PATH = '/opencode-go-usage'
+const USAGE_URL = 'https://opencode.ai/inference/go/v1/usage'
+const REFS = ['OPENCODE_GO_API_KEY', 'OPENCODE_GO_API_KEY_2', 'OPENCODE_GO_API_KEY_3']
+const KEYS = {
+  [REFS[0]]: 'sk-test-primary-3f9c2a7e',
+  [REFS[1]]: 'sk-test-secondary-8b1d4e6f',
+  [REFS[2]]: 'sk-test-tertiary-5a0c9d2b',
+}
+const RESET_AT = {
+  rolling: '2026-12-19T17:00:00.000Z',
+  weekly: '2026-12-26T00:00:00.000Z',
+  monthly: '2027-01-01T00:00:00.000Z',
+}
+const FIXED_NOW = 1_800_000_000_000
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+function makeUsage({ rolling = 0, weekly = 0, monthly = 0 } = {}, extra = {}) {
+  return {
+    rolling: { status: 'ok', percent: rolling, resetsAt: RESET_AT.rolling, limit: 123, window: '5h' },
+    weekly: { status: 'ok', percent: weekly, resetsAt: RESET_AT.weekly, limit: 456 },
+    monthly: { status: 'limit_reached', percent: monthly, resetsAt: RESET_AT.monthly, unlimited: false },
+    ...extra,
+  }
+}
+
+function expectedUsage({ rolling = 0, weekly = 0, monthly = 0 } = {}) {
+  return {
+    rolling: { status: 'ok', percent: rolling, resetsAt: RESET_AT.rolling },
+    weekly: { status: 'ok', percent: weekly, resetsAt: RESET_AT.weekly },
+    monthly: { status: 'limit_reached', percent: monthly, resetsAt: RESET_AT.monthly },
+  }
+}
+
+function upstreamJson(status, payload) {
+  return { status, json: async () => payload }
+}
+
+function upstreamFailure(status) {
+  const raw = 'RAW-UPSTREAM-ERROR-BODY'
+  return {
+    status,
+    json: async () => {
+      throw new Error('an error body must never be parsed')
+    },
+    text: async () => raw,
+  }
+}
+
+function stubFetch(calls, responders) {
+  return async (url, init = {}) => {
+    const headers = init.headers ?? {}
+    const authorization = headers.Authorization ?? headers.authorization ?? ''
+    const key = authorization.startsWith('Bearer ') ? authorization.slice('Bearer '.length) : undefined
+    calls.push({ url, init, key })
+    const responder = responders[key]
+    if (responder === undefined) throw new Error('fetch called for an unexpected key')
+    return typeof responder === 'function' ? responder() : responder
+  }
+}
+
+function resolveFrom(values) {
+  return async (ref) => {
+    const value = values[ref]
+    return value === undefined ? undefined : { value, source: 'env' }
+  }
+}
+
+function createHost(resolve = async () => undefined, { responders = {}, now = () => FIXED_NOW } = {}) {
+  const routes = new Map()
+  const effects = []
+  const calls = []
+
+  const ctx = {
+    webServer: {
+      register(route) {
+        assert.equal(routes.has(route.path), false, 'route registered twice')
+        routes.set(route.path, route)
+        return () => {
+          routes.delete(route.path)
+        }
+      },
+    },
+    credentials: {
+      resolve(ref) {
+        return resolve(ref)
+      },
+    },
+    effect(effect) {
+      const dispose = effect()
+      effects.push({ dispose })
+      return dispose
+    },
+  }
+
+  plugin.apply(ctx, { fetch: stubFetch(calls, responders), now })
+
+  return {
+    ctx,
+    routes,
+    effects,
+    calls,
+    disposeAll() {
+      while (effects.length > 0) effects.pop().dispose()
+    },
+  }
+}
+
+function createRes() {
+  return {
+    statusCode: undefined,
+    headers: {},
+    body: '',
+    ended: false,
+    writeHead(status, headers = {}) {
+      assert.equal(this.ended, false, 'writeHead must not run after end')
+      this.statusCode = status
+      for (const [name, value] of Object.entries(headers)) this.headers[name.toLowerCase()] = value
+      return this
+    },
+    end(chunk = '') {
+      assert.equal(this.ended, false, 'response ended twice')
+      this.body += chunk
+      this.ended = true
+      return this
+    },
+  }
+}
+
+async function callRoute(host, { method = 'GET', url = ROUTE_PATH } = {}) {
+  const route = host.routes.get(ROUTE_PATH)
+  assert.ok(route, 'usage route must be registered')
+  const res = createRes()
+  await route.handler({ method, url }, res)
+  assert.equal(res.ended, true, 'handler must end the response')
+  let json
+  try {
+    json = JSON.parse(res.body)
+  } catch {
+    // Some assertions intentionally inspect non-JSON or empty bodies directly.
+  }
+  return { status: res.statusCode, headers: res.headers, body: res.body, json }
+}
+
+// ---------------------------------------------------------------------------
+// Assertion helpers
+// ---------------------------------------------------------------------------
+
+function assertJsonHeaders(result, status) {
+  assert.equal(result.status, status)
+  assert.equal(result.headers['content-type'], 'application/json; charset=utf-8')
+  assert.equal(result.headers['cache-control'], 'no-store')
+}
+
+function assertNoCors(result) {
+  const cors = Object.keys(result.headers).filter((name) => name.startsWith('access-control-'))
+  assert.deepEqual(cors, [], 'response must not add CORS headers')
+}
+
+function assertNoLeak(result, secrets) {
+  const serialized = JSON.stringify({ headers: result.headers, body: result.body })
+  for (const secret of secrets) {
+    assert.equal(serialized.includes(secret), false, 'response leaked sensitive value')
+  }
+}
+
+function assertIso(value) {
+  assert.equal(typeof value, 'string')
+  assert.equal(new Date(value).toISOString(), value)
+}
+
+function assertFailure(entry, status, error) {
+  assert.deepEqual(Object.keys(entry).sort(), ['configured', 'error', 'fetchedAt', 'ok', 'status'])
+  assert.equal(entry.configured, true)
+  assert.equal(entry.ok, false)
+  assert.equal(entry.status, status)
+  assert.equal(entry.error, error)
+  assertIso(entry.fetchedAt)
+}
+
+// ---------------------------------------------------------------------------
+// Plugin shape and lifecycle
+// ---------------------------------------------------------------------------
+
+test('exports the host plugin entry and registers the exact usage route with a disposer', () => {
+  assert.deepEqual(Object.keys(plugin).sort(), ['apply', 'inject'])
+  assert.deepEqual(plugin.inject, ['webServer', 'credentials'])
+  assert.equal(typeof plugin.apply, 'function')
+
+  const host = createHost()
+  assert.deepEqual([...host.routes.keys()], [ROUTE_PATH])
+  const route = host.routes.get(ROUTE_PATH)
+  assert.equal(route.kind, 'exact')
+  assert.equal(route.path, ROUTE_PATH)
+  assert.equal(typeof route.handler, 'function')
+  assert.equal(host.effects.length, 1)
+
+  host.disposeAll()
+  assert.equal(host.routes.size, 0, 'unloading must unregister the route')
+  assert.equal(host.effects.length, 0)
+})
+
+// ---------------------------------------------------------------------------
+// Successful responses and sanitization
+// ---------------------------------------------------------------------------
+
+test('fetches all three configured refs, sanitizes usage, and sends safe request headers', async () => {
+  const percents = {
+    [REFS[0]]: { rolling: 0, weekly: 42.5, monthly: 100 },
+    [REFS[1]]: { rolling: 1, weekly: 2, monthly: 3 },
+    [REFS[2]]: { rolling: 99, weekly: 50, monthly: 5 },
+  }
+  const host = createHost(resolveFrom(KEYS), {
+    responders: {
+      [KEYS[REFS[0]]]: upstreamJson(200, {
+        usage: makeUsage(percents[REFS[0]], { echoKey: KEYS[REFS[0]], unknownTopLevel: 'drop-me' }),
+        ignoredTopLevel: { nested: true },
+      }),
+      // Usage at the top level, without a `usage` wrapper.
+      [KEYS[REFS[1]]]: upstreamJson(200, makeUsage(percents[REFS[1]], { echoKey: KEYS[REFS[1]] })),
+      [KEYS[REFS[2]]]: upstreamJson(200, { usage: makeUsage(percents[REFS[2]]) }),
+    },
+  })
+
+  const result = await callRoute(host)
+  assertJsonHeaders(result, 200)
+  assertNoCors(result)
+  assert.equal(result.headers['authorization'], undefined)
+  assert.equal(result.json.ok, true)
+  assert.deepEqual(Object.keys(result.json.refs), REFS)
+
+  for (const ref of REFS) {
+    const entry = result.json.refs[ref]
+    assert.deepEqual(Object.keys(entry).sort(), ['configured', 'fetchedAt', 'ok', 'status', 'usage'])
+    assert.equal(entry.configured, true)
+    assert.equal(entry.ok, true)
+    assert.equal(entry.status, 200)
+    assert.deepEqual(entry.usage, expectedUsage(percents[ref]))
+    assertIso(entry.fetchedAt)
+  }
+
+  assert.equal(host.calls.length, 3)
+  assert.deepEqual(host.calls.map((call) => call.key).sort(), Object.values(KEYS).sort())
+  for (const call of host.calls) {
+    assert.equal(call.url, USAGE_URL)
+    assert.equal(call.init.method, 'GET')
+    assert.equal(call.init.headers.Authorization, `Bearer ${call.key}`)
+    assert.equal(call.init.headers.Accept, 'application/json')
+    assert.equal(typeof call.init.headers['User-Agent'], 'string')
+    assert.ok(call.init.headers['User-Agent'].length > 0)
+    assert.ok(call.init.signal instanceof AbortSignal)
+    assert.equal(call.init.signal.aborted, false)
+  }
+
+  // Unknown upstream fields, including echoed keys, must not survive.
+  assertNoLeak(result, [...Object.values(KEYS), 'echoKey', 'unknownTopLevel', 'drop-me', 'ignoredTopLevel'])
+})
+
+// ---------------------------------------------------------------------------
+// Missing credentials
+// ---------------------------------------------------------------------------
+
+test('reports missing and empty credentials as unconfigured and does not cache that state', async () => {
+  const values = { [REFS[0]]: KEYS[REFS[0]], [REFS[2]]: '' }
+  const host = createHost(resolveFrom(values), {
+    responders: {
+      [KEYS[REFS[0]]]: upstreamJson(200, { usage: makeUsage({ rolling: 1, weekly: 2, monthly: 3 }) }),
+      [KEYS[REFS[1]]]: upstreamJson(200, { usage: makeUsage({ rolling: 4, weekly: 5, monthly: 6 }) }),
+      [KEYS[REFS[2]]]: upstreamJson(200, { usage: makeUsage({ rolling: 7, weekly: 8, monthly: 9 }) }),
+    },
+  })
+
+  const first = await callRoute(host)
+  assertJsonHeaders(first, 200)
+  assert.equal(first.json.refs[REFS[0]].ok, true)
+  assert.deepEqual(first.json.refs[REFS[1]], { configured: false })
+  assert.deepEqual(first.json.refs[REFS[2]], { configured: false }, 'an empty value counts as absent')
+  assert.equal(host.calls.length, 1)
+
+  values[REFS[1]] = KEYS[REFS[1]]
+  values[REFS[2]] = KEYS[REFS[2]]
+
+  const second = await callRoute(host)
+  assert.equal(second.json.refs[REFS[0]].usage.rolling.percent, 1, 'configured refs stay cached')
+  assert.equal(second.json.refs[REFS[1]].ok, true)
+  assert.equal(second.json.refs[REFS[1]].usage.rolling.percent, 4)
+  assert.equal(second.json.refs[REFS[2]].ok, true)
+  assert.equal(host.calls.length, 3, 'only newly available refs are fetched')
+  assertNoLeak(second, Object.values(KEYS))
+})
+
+// ---------------------------------------------------------------------------
+// Per-ref failures
+// ---------------------------------------------------------------------------
+
+test('isolates 401 and 403 failures and never echoes upstream bodies or keys', async () => {
+  const host = createHost(resolveFrom(KEYS), {
+    responders: {
+      [KEYS[REFS[0]]]: upstreamFailure(401),
+      [KEYS[REFS[1]]]: upstreamFailure(403),
+      [KEYS[REFS[2]]]: upstreamJson(200, { usage: makeUsage({ rolling: 10, weekly: 20, monthly: 30 }) }),
+    },
+  })
+
+  const result = await callRoute(host)
+  assertJsonHeaders(result, 200)
+  assert.equal(result.json.ok, true)
+  assertFailure(result.json.refs[REFS[0]], 401, 'Invalid API key')
+  assertFailure(result.json.refs[REFS[1]], 403, 'No Go subscription or access denied')
+  assert.equal(result.json.refs[REFS[2]].ok, true)
+  assert.equal(result.json.refs[REFS[2]].usage.rolling.percent, 10)
+  assert.equal(host.calls.length, 3)
+  assertNoLeak(result, [...Object.values(KEYS), 'RAW-UPSTREAM-ERROR-BODY', 'error body', 'Bearer', 'Authorization'])
+})
+
+test('isolates other non-2xx responses and reports their status', async () => {
+  const host = createHost(resolveFrom(KEYS), {
+    responders: {
+      [KEYS[REFS[0]]]: upstreamFailure(429),
+      [KEYS[REFS[1]]]: upstreamFailure(500),
+      [KEYS[REFS[2]]]: upstreamJson(200, { usage: makeUsage({ rolling: 28, weekly: 29, monthly: 30 }) }),
+    },
+  })
+
+  const result = await callRoute(host)
+  assertJsonHeaders(result, 200)
+  assert.equal(result.json.ok, true)
+  assertFailure(result.json.refs[REFS[0]], 429, 'Upstream HTTP 429')
+  assertFailure(result.json.refs[REFS[1]], 500, 'Upstream HTTP 500')
+  assert.equal(result.json.refs[REFS[2]].ok, true)
+  assert.equal(result.json.refs[REFS[2]].usage.rolling.percent, 28)
+  assert.equal(host.calls.length, 3)
+  assertNoLeak(result, [...Object.values(KEYS), 'RAW-UPSTREAM-ERROR-BODY'])
+})
+
+test('turns network and timeout failures into safe per-ref errors', async () => {
+  const timeout = new Error(`request timed out for ${KEYS[REFS[1]]}`)
+  timeout.name = 'TimeoutError'
+  const host = createHost(resolveFrom(KEYS), {
+    responders: {
+      [KEYS[REFS[0]]]: () => {
+        throw new TypeError(`fetch failed for ${KEYS[REFS[0]]}`)
+      },
+      [KEYS[REFS[1]]]: () => {
+        throw timeout
+      },
+      [KEYS[REFS[2]]]: upstreamJson(200, { usage: makeUsage({ rolling: 5, weekly: 6, monthly: 7 }) }),
+    },
+  })
+
+  const result = await callRoute(host)
+  assertJsonHeaders(result, 200)
+  assert.equal(result.json.ok, true)
+  assertFailure(result.json.refs[REFS[0]], null, 'Upstream request failed')
+  assertFailure(result.json.refs[REFS[1]], null, 'Upstream request failed')
+  assert.equal(result.json.refs[REFS[2]].ok, true)
+  assert.equal(result.json.refs[REFS[2]].usage.rolling.percent, 5)
+  assert.equal(host.calls.length, 3)
+  assertNoLeak(result, [...Object.values(KEYS), 'fetch failed', 'request timed out', 'TypeError', 'TimeoutError'])
+})
+
+test('turns a 2xx response with invalid JSON into a safe per-ref error', async () => {
+  const host = createHost(resolveFrom(KEYS), {
+    responders: {
+      [KEYS[REFS[0]]]: {
+        status: 200,
+        json: async () => {
+          throw new SyntaxError(`Unexpected token for ${KEYS[REFS[0]]}`)
+        },
+      },
+      [KEYS[REFS[1]]]: upstreamJson(200, { usage: makeUsage({ rolling: 5, weekly: 6, monthly: 7 }) }),
+      [KEYS[REFS[2]]]: upstreamJson(200, makeUsage({ rolling: 8, weekly: 9, monthly: 10 })),
+    },
+  })
+
+  const result = await callRoute(host)
+  assertJsonHeaders(result, 200)
+  assert.equal(result.json.ok, true)
+  assertFailure(result.json.refs[REFS[0]], 200, 'Upstream request failed')
+  assert.equal(result.json.refs[REFS[1]].ok, true)
+  assert.equal(result.json.refs[REFS[2]].ok, true)
+  assert.equal(host.calls.length, 3)
+  assertNoLeak(result, [...Object.values(KEYS), 'Unexpected token', 'SyntaxError'])
+})
+
+test('isolates credential resolution throws and rejections', async () => {
+  const resolveCalls = []
+  const host = createHost((ref) => {
+    resolveCalls.push(ref)
+    if (ref === REFS[0]) throw new Error(`sync failure ${KEYS[REFS[0]]}`)
+    if (ref === REFS[1]) return Promise.reject(new Error(`async failure ${KEYS[REFS[1]]}`))
+    return Promise.resolve({ value: KEYS[REFS[2]], source: 'env' })
+  }, {
+    responders: {
+      [KEYS[REFS[2]]]: upstreamJson(200, { usage: makeUsage({ rolling: 1, weekly: 1, monthly: 1 }) }),
+    },
+  })
+
+  const result = await callRoute(host)
+  assertJsonHeaders(result, 200)
+  assert.equal(result.json.ok, true)
+  assertFailure(result.json.refs[REFS[0]], null, 'Credential resolution failed')
+  assertFailure(result.json.refs[REFS[1]], null, 'Credential resolution failed')
+  assert.equal(result.json.refs[REFS[2]].ok, true)
+  assert.deepEqual(resolveCalls, REFS)
+  assert.equal(host.calls.length, 1)
+  assertNoLeak(result, [...Object.values(KEYS), 'sync failure', 'async failure'])
+})
+
+// ---------------------------------------------------------------------------
+// Method handling and top-level failure
+// ---------------------------------------------------------------------------
+
+test('rejects non-GET methods with 405, Allow: GET, and no CORS headers', async () => {
+  const host = createHost(resolveFrom(KEYS))
+
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD']) {
+    const result = await callRoute(host, { method, url: `${ROUTE_PATH}?refresh=1` })
+    assert.equal(result.status, 405, `${method} must be rejected`)
+    assert.equal(result.headers.allow, 'GET')
+    assertJsonHeaders(result, 405)
+    assertNoCors(result)
+    assert.equal(result.json.ok, false)
+    assert.equal(result.json.error, 'Method not allowed')
+  }
+  assert.equal(host.calls.length, 0, 'rejected methods must not trigger upstream fetches')
+})
+
+test('answers unexpected top-level failures with a generic 500', async () => {
+  const host = createHost(resolveFrom(KEYS))
+
+  // An unparseable request URL fails before any per-ref work begins.
+  const result = await callRoute(host, { url: 'http://[' })
+  assertJsonHeaders(result, 500)
+  assertNoCors(result)
+  assert.equal(result.body, '{"ok":false,"error":"Internal error"}')
+  assert.equal(host.calls.length, 0)
+  assertNoLeak(result, [...Object.values(KEYS), 'TypeError', '    at'])
+})
+
+// ---------------------------------------------------------------------------
+// Caching
+// ---------------------------------------------------------------------------
+
+test('caches successful per-ref results and refetches only on refresh=1', async () => {
+  const requestCounts = { [REFS[0]]: 0, [REFS[1]]: 0, [REFS[2]]: 0 }
+  const responders = {}
+  for (const ref of REFS) {
+    responders[KEYS[ref]] = () => {
+      requestCounts[ref] += 1
+      return upstreamJson(200, { usage: makeUsage({ rolling: requestCounts[ref], weekly: 10, monthly: 20 }) })
+    }
+  }
+  const host = createHost(resolveFrom(KEYS), { responders })
+
+  const first = await callRoute(host)
+  assert.equal(host.calls.length, 3)
+  for (const ref of REFS) assert.equal(first.json.refs[ref].usage.rolling.percent, 1)
+
+  const second = await callRoute(host)
+  assert.equal(host.calls.length, 3, 'a cache hit must not call fetch')
+  assert.deepEqual(second.json.refs, first.json.refs)
+
+  const refreshed = await callRoute(host, { url: `${ROUTE_PATH}?refresh=1` })
+  assert.equal(host.calls.length, 6, 'refresh=1 must bypass the cache')
+  for (const ref of REFS) assert.equal(refreshed.json.refs[ref].usage.rolling.percent, 2)
+
+  const cachedAgain = await callRoute(host)
+  assert.equal(host.calls.length, 6)
+  assert.deepEqual(cachedAgain.json.refs, refreshed.json.refs)
+})
+
+test('caches failed per-ref results until refresh=1', async () => {
+  let failFirstRef = true
+  const host = createHost(resolveFrom(KEYS), {
+    responders: {
+      [KEYS[REFS[0]]]: () => (failFirstRef
+        ? upstreamFailure(401)
+        : upstreamJson(200, { usage: makeUsage({ rolling: 4, weekly: 5, monthly: 6 }) })),
+      [KEYS[REFS[1]]]: upstreamJson(200, { usage: makeUsage({ rolling: 1, weekly: 2, monthly: 3 }) }),
+      [KEYS[REFS[2]]]: upstreamJson(200, { usage: makeUsage({ rolling: 7, weekly: 8, monthly: 9 }) }),
+    },
+  })
+
+  const first = await callRoute(host)
+  assertFailure(first.json.refs[REFS[0]], 401, 'Invalid API key')
+  assert.equal(host.calls.length, 3)
+
+  failFirstRef = false
+  const second = await callRoute(host)
+  assert.equal(host.calls.length, 3, 'a cached failure must not call fetch')
+  assertFailure(second.json.refs[REFS[0]], 401, 'Invalid API key')
+  assert.equal(second.json.refs[REFS[0]].fetchedAt, first.json.refs[REFS[0]].fetchedAt)
+
+  const refreshed = await callRoute(host, { url: `${ROUTE_PATH}?refresh=1` })
+  assert.equal(host.calls.length, 6)
+  assert.equal(refreshed.json.refs[REFS[0]].ok, true)
+  assert.equal(refreshed.json.refs[REFS[0]].usage.rolling.percent, 4)
+})
+
+test('expires cached entries after the 25 second TTL', async () => {
+  let count = 0
+  let clock = FIXED_NOW
+  const host = createHost(resolveFrom(KEYS), {
+    now: () => clock,
+    responders: {
+      [KEYS[REFS[0]]]: () => {
+        count += 1
+        return upstreamJson(200, { usage: makeUsage({ rolling: count, weekly: 0, monthly: 0 }) })
+      },
+      [KEYS[REFS[1]]]: upstreamJson(200, { usage: makeUsage() }),
+      [KEYS[REFS[2]]]: upstreamJson(200, { usage: makeUsage() }),
+    },
+  })
+
+  const first = await callRoute(host)
+  assert.equal(host.calls.length, 3)
+  assert.equal(first.json.refs[REFS[0]].usage.rolling.percent, 1)
+
+  clock += 24_999
+  const cached = await callRoute(host)
+  assert.equal(host.calls.length, 3)
+  assert.equal(cached.json.refs[REFS[0]].usage.rolling.percent, 1)
+
+  clock += 1
+  const expired = await callRoute(host)
+  assert.equal(host.calls.length, 6)
+  assert.equal(expired.json.refs[REFS[0]].usage.rolling.percent, 2)
+})

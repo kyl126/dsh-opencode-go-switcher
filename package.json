@@ -1,0 +1,28 @@
+{
+  "name": "opencode-go-switcher",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DSH composer-dock control for switching OpenCode Go API keys and showing remaining usage.",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  }
+}
