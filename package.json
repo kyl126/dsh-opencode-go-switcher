@@ -1,9 +1,26 @@
 {
   "name": "opencode-go-switcher",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
-  "description": "DSH composer-dock control for switching OpenCode Go API keys and showing remaining usage.",
+  "description": "DSH 对话页底部的 OpenCode Go 密钥管理器：切换当前生效的 API Key，添加最多六个 Key 并重命名显示标签，实时查看五小时滚动、每周和每月的剩余额度。",
+  "license": "MIT",
+  "author": "kyl126",
+  "homepage": "https://github.com/kyl126/opencode-go-switcher#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kyl126/opencode-go-switcher.git"
+  },
+  "bugs": {
+    "url": "https://github.com/kyl126/opencode-go-switcher/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "opencode-go",
+    "api-key",
+    "quota"
+  ],
   "main": "index.js",
   "exports": {
     ".": "./index.js",
@@ -14,7 +31,8 @@
     "index.js",
     "client.js",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {

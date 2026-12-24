@@ -1,6 +1,6 @@
 # opencode-go-switcher
 
-一个本地 DSH（DeepSeek Harness）Web 插件：在对话页底部的状态栏（composer dock）放一个按钮，点开后可以切换当前 `opencode-go` 使用的 API Key，并实时查看每个 Key 的 OpenCode Go 剩余额度。
+一个 DSH（DeepSeek Harness）Web 插件：在对话页底部的状态栏（composer dock）放一个按钮，点开后可以切换当前 `opencode-go` 使用的 API Key，并实时查看每个 Key 的 OpenCode Go 剩余额度。
 
 ## 功能
 
@@ -16,13 +16,37 @@
 
 ## 安装
 
-前提：DSH Desktop 已安装并正在使用 `desktop` profile。以下命令使用 DSH 自带 CLI（以 `link:` 方式链接本地目录，便于修改后重新加载）：
+前提：DSH Desktop 已安装，并且正在使用 `desktop` profile；建议使用 DSH 0.2.1 及以上版本。
 
-```powershell
-D:\DSH\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop add 'link:C:/Users/k/Desktop/desktop_clear/opencode-go-switcher'
+在 DSH Desktop 的「插件 → 添加插件」中填入仓库地址：
+
+```text
+https://github.com/kyl126/opencode-go-switcher
 ```
 
-安装会更新 `C:\Users\k\.dsh\profiles\desktop\package.json` 的依赖与 profile bundles，由插件管理器完成兼容性校验。安装后插件会通过 HMR 加载；在本机实测中，修改以 `link:` 安装的 `client.js` 也被 HMR 自动应用了，如果界面未出现，重新加载 DSH 页面或重启 DSH Desktop。
+也可以使用 DSH 自带 CLI（Desktop 的 `desktop` profile 由应用管理，建议优先使用应用内安装）：
+
+```powershell
+dsh plugin --profile desktop add https://github.com/kyl126/opencode-go-switcher
+```
+
+安装后插件会通过 HMR 加载；如果界面未出现，请刷新 DSH 页面或重启 DSH Desktop。
+
+### 使用前配置：添加 opencode-go 提供方
+
+本插件只负责切换/保存 Key 和查询额度，**不会创建 `opencode-go` 提供方**。首次使用前，请在 DSH 的 Models 设置页添加 `opencode-go` 提供方（DSH 内置的 pi-ai 模型目录已包含该提供方），并把它的 `apiKeyEnv` 设为 `OPENCODE_GO_API_KEY`（或 `_2`–`_6` 中任一已配置的引用）。
+
+需要手工配置时，在 profile 的 `cordis.patch.yml` 中加入：
+
+```yaml
+- id: llm-pi-ai
+  config:
+    providers:
+      opencode-go:
+        apiKeyEnv: OPENCODE_GO_API_KEY
+```
+
+没有这个提供方配置时，面板会提示“缺少 opencode-go 提供方或其 apiKeyEnv 设置”。
 
 ## 使用
 
@@ -56,7 +80,7 @@ D:\DSH\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop add 'link:C:/U
 
 - `index.js`：Host 侧路由（`/opencode-go-usage`）、六个白名单引用的凭据解析、上游请求、清洗和缓存。
 - `client.js`：浏览器侧 DSH 客户端插件（对话底栏按钮、左上展开面板、添加 Key、显示别名、切换与轮询）。
-- `cordis.patch.yml`、`package.json`：DSH 本地 bundle 声明。
+- `cordis.patch.yml`、`package.json`：DSH bundle 声明。
 - `test/host.test.mjs`、`test/client.test.mjs`：使用 Node 内置测试运行器的离线测试（注入假 fetch/时钟/定时器，不访问真实网络）。
 - `SPEC.md`、`AGENTS.md`：需求规格与开发约束。
 
