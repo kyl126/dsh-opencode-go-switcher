@@ -88,6 +88,10 @@ window.__ModuleLoader__.load({
         addNotEnoughSlots: 'Not enough free key slots for all entered keys.',
         menu: 'More actions',
         menuAria: 'More actions for {ref}',
+        collapse: 'Collapse',
+        expand: 'Expand',
+        collapseAria: 'Collapse key list',
+        expandAria: 'Expand key list',
         noKeysHint: 'No keys configured yet. Use "Add key" below to paste one or more keys.',
         providerHint: 'Add an opencode-go provider in the DSH Models page, or add this to the profile cordis.patch.yml:',
         rename: 'Rename',
@@ -181,6 +185,10 @@ window.__ModuleLoader__.load({
         addNotEnoughSlots: '空闲 Key 槽位不足，无法添加全部 Key。',
         menu: '更多操作',
         menuAria: '{ref} 的更多操作',
+        collapse: '收起',
+        expand: '展开',
+        collapseAria: '收起 Key 列表',
+        expandAria: '展开 Key 列表',
         noKeysHint: '还没有配置 Key；点击下方“添加 Key”粘贴一个或多个 Key。',
         providerHint: '请在 DSH 的 Models 设置页添加 opencode-go 提供方，或在 profile 的 cordis.patch.yml 中加入：',
         rename: '重命名',
@@ -226,6 +234,7 @@ window.__ModuleLoader__.load({
 .ogs-panel{position:fixed;left:12px;bottom:104px;z-index:1000;box-sizing:border-box;width:min(380px,calc(100vw - 24px));max-height:min(70vh,calc(100vh - 140px),560px);overflow:auto;padding:14px;border:1px solid var(--ogs-border);border-radius:var(--dsw-radius-lg,12px);background:var(--ogs-bg);color:var(--ogs-fg);box-shadow:0 12px 32px rgba(0,0,0,.35);font-size:12px;line-height:1.4}
 .ogs-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:8px}
 .ogs-head-text{min-width:0}
+.ogs-head-actions{display:flex;align-items:center;gap:4px;flex:none}
 .ogs-title{font-size:13px;font-weight:600;color:var(--ogs-fg)}
 .ogs-sub{margin-top:2px;color:var(--ogs-fg-muted);font-size:11px;word-break:break-all}
 .ogs-icon-btn,.ogs-link-btn,.ogs-text-btn{font:inherit;color:var(--ogs-btn-fg);background:var(--ogs-btn-bg);border:1px solid var(--ogs-border);border-radius:var(--dsw-radius-sm,6px);cursor:pointer}
@@ -734,6 +743,7 @@ window.__ModuleLoader__.load({
     function createInitialState() {
       return {
         open: false,
+        collapsed: true,
         loading: false,
         refreshing: false,
         errorKey: null,
@@ -809,6 +819,7 @@ window.__ModuleLoader__.load({
       let activeAbort = null;
       let settingsSequence = 0;
       let loadGeneration = 0;
+      const startCollapsed = options.startCollapsed !== false;
 
       function emit() {
         for (const listener of [...listeners]) listener();
@@ -993,6 +1004,7 @@ window.__ModuleLoader__.load({
         if (disposed || state.open) return;
         patch({
           open: true,
+          collapsed: startCollapsed,
           switchError: null,
           notice: null,
           addOpen: false,
@@ -1040,6 +1052,11 @@ window.__ModuleLoader__.load({
       function toggle() {
         if (state.open) close();
         else open();
+      }
+
+      function toggleCollapsed() {
+        if (disposed || !state.open) return;
+        patch({ collapsed: !state.collapsed });
       }
 
       function refresh() {
@@ -1479,6 +1496,7 @@ window.__ModuleLoader__.load({
         open,
         close,
         toggle,
+        toggleCollapsed,
         refresh,
         choose,
         addKey,
@@ -1935,6 +1953,7 @@ window.__ModuleLoader__.load({
       }
 
       const showLabel = wide !== false;
+      const collapsed = state.collapsed === true;
       const summaryNode = renderSummary(state, tr);
       const toastNode = toastText === null
         ? null
@@ -1964,28 +1983,42 @@ window.__ModuleLoader__.load({
             h('div', { className: 'ogs-title' }, tr('title')),
             h('div', { className: 'ogs-sub' }, tr('subtitle')),
           ),
-          h('button', {
-            type: 'button',
-            className: 'ogs-icon-btn',
-            onClick: actions.refresh,
-            disabled: state.loading || state.refreshing,
-            'aria-label': tr('refresh'),
-            title: tr('refresh'),
-          }, state.loading || state.refreshing ? '…' : '↻'),
+          h('div', { className: 'ogs-head-actions' },
+            h('button', {
+              type: 'button',
+              className: 'ogs-icon-btn',
+              onClick: actions.refresh,
+              disabled: state.loading || state.refreshing,
+              'aria-label': tr('refresh'),
+              title: tr('refresh'),
+            }, state.loading || state.refreshing ? '…' : '↻'),
+            h('button', {
+              type: 'button',
+              className: 'ogs-icon-btn ogs-collapse-btn',
+              onClick: actions.toggleCollapsed,
+              'aria-label': tr(collapsed ? 'expandAria' : 'collapseAria'),
+              'aria-expanded': !collapsed,
+              title: tr(collapsed ? 'expand' : 'collapse'),
+            }, collapsed ? '▾' : '▴'),
+          ),
         ),
         summaryNode,
         toastNode,
         messages.length > 0
           ? h('div', { className: 'ogs-messages', 'aria-live': 'polite' }, messages)
           : null,
-        isRecord(state.refs) && !anyConfigured
+        !collapsed && isRecord(state.refs) && !anyConfigured
           ? h('div', { className: 'ogs-empty' }, tr('noKeysHint'))
           : null,
-        h('div', { className: 'ogs-list', role: 'list' },
-          KEY_REFS.filter((ref) => rowVisible(ref, state))
-            .map((ref) => renderQuotaRow(ref, state, actions, tr, renameRefs, restoreRename)),
-        ),
-        h('div', { className: 'ogs-add' },
+        collapsed
+          ? null
+          : h('div', { className: 'ogs-list', role: 'list' },
+            KEY_REFS.filter((ref) => rowVisible(ref, state))
+              .map((ref) => renderQuotaRow(ref, state, actions, tr, renameRefs, restoreRename)),
+          ),
+        collapsed
+          ? null
+          : h('div', { className: 'ogs-add' },
           state.addOpen && !allConfigured
             ? h('form', {
               className: 'ogs-add-form',
@@ -2173,6 +2206,7 @@ window.__ModuleLoader__.load({
 
       const actions = React.useMemo(() => ({
         toggle: controller.toggle,
+        toggleCollapsed: controller.toggleCollapsed,
         close: closeAndFocus,
         refresh: controller.refresh,
         choose: controller.choose,

@@ -267,6 +267,7 @@ async function openLoaded({
   labels,
   keyApi = createKeyApi(),
   copyText = async () => {},
+  startCollapsed = false,
 } = {}) {
   const calls = [];
   const controller = createController({
@@ -281,6 +282,7 @@ async function openLoaded({
     labels,
     keyApi,
     copyText,
+    startCollapsed,
     clock: () => FIXED_NOW,
   });
   controller.open();
@@ -313,6 +315,7 @@ function createActions(calls = []) {
   const record = (name) => (...args) => calls.push([name, ...args]);
   return {
     toggle: record('toggle'),
+    toggleCollapsed: record('toggleCollapsed'),
     close: record('close'),
     refresh: record('refresh'),
     choose: record('choose'),
@@ -1186,6 +1189,7 @@ test('rename labels are non-secret, persist across reloads, and reset to the ref
     labels: createLabelStore(storage),
     timers: createTimers(),
     visibility: createVisibility(true),
+    startCollapsed: false,
     clock: () => FIXED_NOW,
   });
   controller.open();
@@ -1229,6 +1233,7 @@ test('rename labels are non-secret, persist across reloads, and reset to the ref
     labels: createLabelStore(storage),
     timers: createTimers(),
     visibility: createVisibility(true),
+    startCollapsed: false,
     clock: () => FIXED_NOW,
   });
   reloaded.open();
@@ -1519,6 +1524,48 @@ test('renderControl exposes the active summary, overflow menus, toast, and empty
   const providerTree = renderControl({ state: providerState, actions: createActions(), t: en, wide: false });
   assert.match(textOf(providerTree), /Add an opencode-go provider/);
   assert.equal(findAll(providerTree, (node) => node.props?.className === 'ogs-config').length, 1);
+});
+
+test('the panel opens collapsed with only the active summary and expands on demand', async () => {
+  const en = (key, params) => translate(key, params, 'en');
+  const { controller } = await openLoaded({ startCollapsed: true });
+  let state = controller.getSnapshot();
+  assert.equal(state.collapsed, true);
+  const actions = { ...createActions(), toggleCollapsed: () => controller.toggleCollapsed() };
+  let tree = renderControl({ state, actions, t: en, wide: false });
+  assert.equal(findAll(tree, (node) => node.props?.className === 'ogs-list').length, 0);
+  assert.equal(findAll(tree, (node) => node.props?.className === 'ogs-add').length, 0);
+  assert.equal(findAll(tree, (node) => node.props?.className === 'ogs-summary').length, 1);
+  assert.match(textOf(tree), /Active: OPENCODE_GO_API_KEY/);
+  const toggle = findAll(
+    tree,
+    (node) => node.type === 'button' && String(node.props?.className).includes('ogs-collapse-btn'),
+  )[0];
+  assert.ok(toggle);
+  assert.equal(toggle.props['aria-expanded'], false);
+  assert.equal(toggle.props['aria-label'], 'Expand key list');
+  toggle.props.onClick();
+  state = controller.getSnapshot();
+  assert.equal(state.collapsed, false);
+  tree = renderControl({ state, actions, t: en, wide: false });
+  assert.ok(findAll(tree, (node) => node.props?.className === 'ogs-list').length === 1);
+  assert.ok(findAll(tree, (node) => node.props?.className === 'ogs-add').length === 1);
+  const collapse = findAll(
+    tree,
+    (node) => node.type === 'button' && String(node.props?.className).includes('ogs-collapse-btn'),
+  )[0];
+  assert.equal(collapse.props['aria-expanded'], true);
+  assert.equal(collapse.props['aria-label'], 'Collapse key list');
+  collapse.props.onClick();
+  assert.equal(controller.getSnapshot().collapsed, true);
+
+  controller.toggleCollapsed();
+  assert.equal(controller.getSnapshot().collapsed, false);
+  controller.close();
+  controller.open();
+  await settle();
+  assert.equal(controller.getSnapshot().collapsed, true, 'reopening returns to the collapsed default');
+  controller.dispose();
 });
 
 test('clearStatus clears transient success feedback', async () => {
