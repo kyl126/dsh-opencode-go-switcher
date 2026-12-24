@@ -23,7 +23,7 @@ window.__ModuleLoader__.load({
     const KEY_DELETE_ROUTE = '/opencode-go-key-delete';
     const KEY_VALUE_ROUTE = '/opencode-go-key-value';
     const MASKED_KEY_VALUE = '••••••••••••';
-    const POLL_INTERVAL_MS = 30_000;
+    const POLL_INTERVAL_MS = 60_000;
     const LABEL_STORAGE_KEY = 'opencode-go-switcher:labels';
     const MAX_LABEL_LENGTH = 32;
 
@@ -86,6 +86,10 @@ window.__ModuleLoader__.load({
         addFailed: 'Could not add the key.',
         addTooMany: 'At most six keys can be added at once.',
         addNotEnoughSlots: 'Not enough free key slots for all entered keys.',
+        menu: 'More actions',
+        menuAria: 'More actions for {ref}',
+        noKeysHint: 'No keys configured yet. Use "Add key" below to paste one or more keys.',
+        providerHint: 'Add an opencode-go provider in the DSH Models page, or add this to the profile cordis.patch.yml:',
         rename: 'Rename',
         renameAria: 'Rename {ref}',
         renameLabel: 'Display name for {ref}',
@@ -175,6 +179,10 @@ window.__ModuleLoader__.load({
         addFailed: '添加 Key 失败。',
         addTooMany: '一次最多添加 6 个 Key。',
         addNotEnoughSlots: '空闲 Key 槽位不足，无法添加全部 Key。',
+        menu: '更多操作',
+        menuAria: '{ref} 的更多操作',
+        noKeysHint: '还没有配置 Key；点击下方“添加 Key”粘贴一个或多个 Key。',
+        providerHint: '请在 DSH 的 Models 设置页添加 opencode-go 提供方，或在 profile 的 cordis.patch.yml 中加入：',
         rename: '重命名',
         renameAria: '重命名 {ref}',
         renameLabel: '{ref} 的显示名称',
@@ -209,67 +217,104 @@ window.__ModuleLoader__.load({
     };
 
     const STYLE = `
-.ogs-root{position:relative;display:inline-flex;align-items:center;font:inherit;color:var(--dsw-alias-label-primary,inherit);--ogs-btn-bg:var(--dsw-alias-bg-layer-2,#fff);--ogs-btn-fg:var(--dsw-alias-label-primary,#111);--ogs-btn-border:var(--dsw-alias-border-l2,rgba(127,127,127,.35));--ogs-accent-bg:var(--dsw-alias-label-primary,#111);--ogs-accent-fg:var(--dsw-alias-bg-layer-2,#fff)}
-.ogs-trigger{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:0 9px;border:1px solid var(--ogs-btn-border);border-radius:999px;background:var(--ogs-btn-bg);color:var(--ogs-btn-fg);font:inherit;font-size:12px;line-height:1.2;cursor:pointer}
+.ogs-root{position:relative;display:inline-flex;align-items:center;font:inherit;color:var(--ogs-fg);--ogs-bg:var(--dsw-alias-bg-layer-2,#fff);--ogs-bg-raised:var(--dsw-alias-bg-layer-1,rgba(127,127,127,.06));--ogs-fg:var(--dsw-alias-label-primary,#111);--ogs-fg-2:var(--dsw-alias-label-secondary,#444);--ogs-fg-muted:var(--dsw-alias-label-tertiary,#777);--ogs-border:var(--dsw-alias-border-l2,rgba(127,127,127,.35));--ogs-border-soft:var(--dsw-alias-border-l1,rgba(127,127,127,.2));--ogs-accent:var(--dsw-alias-brand-primary,#4d6bfe);--ogs-success:var(--dsw-alias-state-success-primary,#2e9e6a);--ogs-danger-color:var(--dsw-alias-state-error-primary,#e05252);--ogs-warning:var(--dsw-alias-state-warning-primary,#d97706);--ogs-btn-bg:var(--ogs-bg);--ogs-btn-fg:var(--ogs-fg);--ogs-accent-bg:var(--ogs-fg);--ogs-accent-fg:var(--ogs-bg)}
+.ogs-trigger{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:0 9px;border:1px solid var(--ogs-border);border-radius:999px;background:var(--ogs-btn-bg);color:var(--ogs-btn-fg);font:inherit;font-size:12px;line-height:1.2;cursor:pointer}
 .ogs-trigger:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--ogs-btn-fg)}
 .ogs-trigger-label{white-space:nowrap}
-.ogs-trigger:focus-visible,.ogs-icon-btn:focus-visible,.ogs-switch:focus-visible,.ogs-link-btn:focus-visible,.ogs-add-btn:focus-visible,.ogs-text-btn:focus-visible,.ogs-input:focus-visible{outline:2px solid var(--dsw-focus-ring-color,#4c8dff);outline-offset:2px}
+.ogs-trigger:focus-visible,.ogs-icon-btn:focus-visible,.ogs-switch:focus-visible,.ogs-link-btn:focus-visible,.ogs-add-btn:focus-visible,.ogs-text-btn:focus-visible,.ogs-input:focus-visible,.ogs-menu-toggle:focus-visible,.ogs-menu-item:focus-visible{outline:2px solid var(--dsw-focus-ring-color,#4c8dff);outline-offset:2px}
 .ogs-trigger-mark{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;background:var(--dsw-alias-brand-primary,#4d6bfe);color:#fff;font-size:10px;font-weight:700;line-height:1}
-.ogs-panel{position:fixed;left:12px;bottom:104px;z-index:1000;box-sizing:border-box;width:min(360px,calc(100vw - 24px));max-height:min(70vh,calc(100vh - 140px),560px);overflow:auto;padding:12px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));border-radius:var(--dsw-radius-lg,12px);background:var(--dsw-alias-bg-layer-2,#25262a);color:var(--dsw-alias-label-primary,#ececec);box-shadow:0 12px 32px rgba(0,0,0,.35);font-size:12px;line-height:1.4}
+.ogs-panel{position:fixed;left:12px;bottom:104px;z-index:1000;box-sizing:border-box;width:min(380px,calc(100vw - 24px));max-height:min(70vh,calc(100vh - 140px),560px);overflow:auto;padding:14px;border:1px solid var(--ogs-border);border-radius:var(--dsw-radius-lg,12px);background:var(--ogs-bg);color:var(--ogs-fg);box-shadow:0 12px 32px rgba(0,0,0,.35);font-size:12px;line-height:1.4}
 .ogs-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:8px}
 .ogs-head-text{min-width:0}
-.ogs-title{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary,inherit)}
-.ogs-sub{margin-top:2px;color:var(--dsw-alias-label-tertiary,inherit);font-size:11px;word-break:break-all}
-.ogs-icon-btn,.ogs-link-btn,.ogs-text-btn{font:inherit;color:var(--ogs-btn-fg);background:var(--ogs-btn-bg);border:1px solid var(--ogs-btn-border);border-radius:var(--dsw-radius-sm,6px);cursor:pointer}
+.ogs-title{font-size:13px;font-weight:600;color:var(--ogs-fg)}
+.ogs-sub{margin-top:2px;color:var(--ogs-fg-muted);font-size:11px;word-break:break-all}
+.ogs-icon-btn,.ogs-link-btn,.ogs-text-btn{font:inherit;color:var(--ogs-btn-fg);background:var(--ogs-btn-bg);border:1px solid var(--ogs-border);border-radius:var(--dsw-radius-sm,6px);cursor:pointer}
 .ogs-icon-btn{flex:none;width:26px;height:26px;font-size:14px}
+.ogs-link-btn,.ogs-text-btn{min-height:26px;padding:2px 7px;font-size:11px}
 .ogs-icon-btn:hover:not(:disabled),.ogs-link-btn:hover:not(:disabled),.ogs-text-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--ogs-btn-fg)}
-.ogs-text-btn{padding:2px 6px;font-size:11px}
-.ogs-text-btn:disabled,.ogs-add-btn:disabled,.ogs-switch:disabled{opacity:.5;cursor:default}
+.ogs-text-btn:disabled,.ogs-add-btn:disabled,.ogs-switch:disabled,.ogs-menu-item:disabled{opacity:.5;cursor:default}
 .ogs-icon-btn:disabled{opacity:.5;cursor:default}
+.ogs-summary{margin:0 0 8px;padding:10px;border:1px solid var(--ogs-border-soft);border-radius:var(--dsw-radius-md,8px);background:var(--ogs-bg-raised)}
+.ogs-summary-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.ogs-summary-ref{min-width:0;overflow-wrap:anywhere;color:var(--ogs-fg);font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Consolas,monospace);font-size:11px}
+.ogs-summary-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:8px}
+.ogs-summary-stat{display:flex;flex-direction:column;gap:1px;min-width:0}
+.ogs-summary-stat-name{color:var(--ogs-fg-muted);font-size:10px}
+.ogs-summary-stat-value{color:var(--ogs-fg);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.ogs-summary-empty{margin-top:6px;color:var(--ogs-fg-muted);font-size:11px}
+.ogs-toast{margin:0 0 8px;padding:6px 8px;border:1px solid var(--ogs-border-soft);border-radius:var(--dsw-radius-sm,6px);background:var(--ogs-bg-raised);color:var(--ogs-success);font-size:11px}
 .ogs-messages{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
-.ogs-note{color:var(--dsw-alias-label-tertiary,inherit);font-size:11px}
+.ogs-note{color:var(--ogs-fg-muted);font-size:11px}
+.ogs-empty{margin:0 0 8px;color:var(--ogs-fg-muted);font-size:11px}
+.ogs-config{margin:4px 0 0;padding:6px 8px;border:1px solid var(--ogs-border-soft);border-radius:var(--dsw-radius-sm,6px);background:var(--ogs-bg-raised);color:var(--ogs-fg-2);font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Consolas,monospace);font-size:10px;line-height:1.5;white-space:pre-wrap;user-select:text}
 .ogs-list{display:flex;flex-direction:column;gap:6px}
-.ogs-row{padding:8px;border:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.2));border-radius:var(--dsw-radius-md,8px);background:var(--dsw-alias-bg-layer-1,rgba(127,127,127,.05))}
-.ogs-row.ogs-row-active{border-color:var(--dsw-alias-brand-primary,#4d6bfe)}
-.ogs-row-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.ogs-row{position:relative;padding:10px;border:1px solid var(--ogs-border-soft);border-radius:var(--dsw-radius-md,8px);background:var(--ogs-bg-raised)}
+.ogs-row.ogs-row-active{border-color:var(--ogs-accent)}
+.ogs-row-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding-right:30px}
+.ogs-row-title{display:flex;align-items:flex-start;gap:7px;min-width:0}
+.ogs-row-text{display:flex;flex-direction:column;min-width:0;gap:1px}
+.ogs-dot{flex:none;width:7px;height:7px;margin-top:5px;border-radius:50%;background:var(--ogs-border)}
+.ogs-dot-ok{background:var(--ogs-success)}
+.ogs-dot-active{background:var(--ogs-accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--ogs-accent) 18%,transparent)}
+.ogs-dot-error{background:var(--ogs-danger-color)}
+.ogs-badge{display:inline-flex;align-items:center;flex:none;min-height:22px;padding:0 8px;border:1px solid var(--ogs-border);border-radius:999px;background:var(--ogs-bg);color:var(--ogs-fg-2);font-size:11px;white-space:nowrap}
+.ogs-badge-active{border-color:var(--ogs-accent);color:var(--ogs-accent)}
+.ogs-menu{margin:0}
+.ogs-menu-toggle{position:absolute;top:10px;right:10px;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border:1px solid var(--ogs-border);border-radius:var(--dsw-radius-sm,6px);background:var(--ogs-btn-bg);color:var(--ogs-btn-fg);cursor:pointer;list-style:none;font-size:14px;line-height:1}
+.ogs-menu-toggle::-webkit-details-marker{display:none}
+.ogs-menu-toggle::marker{content:''}
+.ogs-menu-toggle:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12))}
+.ogs-menu-items{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-top:6px;padding:6px;border:1px solid var(--ogs-border-soft);border-radius:var(--dsw-radius-sm,6px);background:var(--ogs-bg)}
+.ogs-menu-item{min-height:24px;padding:2px 7px;border:1px solid var(--ogs-border);border-radius:var(--dsw-radius-sm,6px);background:var(--ogs-btn-bg);color:var(--ogs-btn-fg);font:inherit;font-size:11px;cursor:pointer}
+.ogs-menu-item:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12))}
 .ogs-key-block{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:6px}
-.ogs-key-value{min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-all;padding:2px 6px;border-radius:var(--dsw-radius-sm,6px);background:var(--dsw-alias-bg-layer-1,rgba(127,127,127,.05));color:var(--dsw-alias-label-secondary,inherit);font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Consolas,monospace);font-size:11px}
-.ogs-row-title{display:flex;flex-direction:column;min-width:0;gap:1px}
-.ogs-label{min-width:0;overflow-wrap:anywhere;color:var(--dsw-alias-label-primary,inherit);font-size:12px;font-weight:600}
+.ogs-key-value{min-width:0;max-width:100%;overflow-wrap:anywhere;word-break:break-all;padding:2px 6px;border-radius:var(--dsw-radius-sm,6px);background:var(--ogs-bg);color:var(--ogs-fg-2);font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Consolas,monospace);font-size:11px}
+.ogs-label{min-width:0;overflow-wrap:anywhere;color:var(--ogs-fg);font-size:12px;font-weight:600}
 .ogs-row-actions{display:flex;align-items:center;gap:4px;flex:none;flex-wrap:wrap;justify-content:flex-end}
-.ogs-ref{min-width:0;overflow-wrap:anywhere;color:var(--dsw-alias-label-primary,inherit);font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Consolas,monospace);font-size:11px}
-.ogs-ref.ogs-ref-secondary{color:var(--dsw-alias-label-tertiary,inherit);font-size:10px}
+.ogs-ref{min-width:0;overflow-wrap:anywhere;color:var(--ogs-fg);font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Consolas,monospace);font-size:11px}
+.ogs-ref.ogs-ref-secondary{color:var(--ogs-fg-muted);font-size:10px}
 .ogs-rename-form,.ogs-add-form{display:flex;flex-direction:column;gap:6px;margin-top:6px}
 .ogs-confirm{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:6px}
-.ogs-add{margin-top:10px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.2))}
-.ogs-input{box-sizing:border-box;width:100%;min-height:26px;padding:3px 6px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));border-radius:var(--dsw-radius-sm,6px);background:var(--dsw-alias-bg-layer-1,rgba(127,127,127,.05));color:var(--dsw-alias-label-primary,inherit);font:inherit;font-size:12px}
+.ogs-add{margin-top:10px;padding-top:8px;border-top:1px solid var(--ogs-border-soft)}
+.ogs-input{box-sizing:border-box;width:100%;min-height:26px;padding:3px 6px;border:1px solid var(--ogs-border);border-radius:var(--dsw-radius-sm,6px);background:var(--ogs-bg);color:var(--ogs-fg);font:inherit;font-size:12px}
 .ogs-secret{-webkit-text-security:disc;resize:vertical;min-height:44px;font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Consolas,monospace)}
 .ogs-form-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
-.ogs-add-btn{flex:none;min-height:24px;padding:0 8px;border:1px solid var(--ogs-btn-border);border-radius:var(--dsw-radius-sm,6px);background:var(--ogs-btn-bg);color:var(--ogs-btn-fg);font:inherit;font-size:11px;cursor:pointer}
+.ogs-add-btn{flex:none;min-height:26px;padding:0 9px;border:1px solid var(--ogs-border);border-radius:var(--dsw-radius-sm,6px);background:var(--ogs-btn-bg);color:var(--ogs-btn-fg);font:inherit;font-size:11px;cursor:pointer}
 .ogs-add-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--ogs-btn-fg)}
-.ogs-switch{flex:none;min-height:24px;padding:0 8px;border:1px solid var(--ogs-btn-border);border-radius:var(--dsw-radius-sm,6px);background:var(--ogs-btn-bg);color:var(--ogs-btn-fg);font:inherit;font-size:11px;cursor:pointer}
+.ogs-switch{flex:none;min-height:26px;padding:0 9px;border:1px solid var(--ogs-border);border-radius:var(--dsw-radius-sm,6px);background:var(--ogs-btn-bg);color:var(--ogs-btn-fg);font:inherit;font-size:11px;cursor:pointer}
 .ogs-switch:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--ogs-btn-fg)}
 .ogs-switch:disabled{opacity:.55;cursor:default}
-.ogs-switch.ogs-switch-active{border-color:var(--dsw-alias-brand-primary,#4d6bfe);background:var(--ogs-btn-bg);color:var(--ogs-btn-fg);opacity:1}
-.ogs-add-btn.ogs-danger,.ogs-text-btn.ogs-danger,.ogs-switch.ogs-danger{background:var(--ogs-accent-bg,#111);border-color:var(--ogs-accent-bg,#111);color:var(--ogs-accent-fg,#fff)}
-.ogs-add-btn.ogs-danger:hover:not(:disabled),.ogs-text-btn.ogs-danger:hover:not(:disabled),.ogs-switch.ogs-danger:hover:not(:disabled){background:var(--dsw-alias-label-secondary,var(--ogs-accent-bg,#111));color:var(--ogs-accent-fg,#fff)}
+.ogs-switch.ogs-switch-active{border-color:var(--ogs-accent);background:var(--ogs-btn-bg);color:var(--ogs-btn-fg);opacity:1}
+.ogs-add-btn.ogs-danger,.ogs-text-btn.ogs-danger,.ogs-switch.ogs-danger,.ogs-menu-item.ogs-danger{background:var(--ogs-accent-bg);border-color:var(--ogs-accent-bg);color:var(--ogs-accent-fg)}
+.ogs-add-btn.ogs-danger:hover:not(:disabled),.ogs-text-btn.ogs-danger:hover:not(:disabled),.ogs-switch.ogs-danger:hover:not(:disabled),.ogs-menu-item.ogs-danger:hover:not(:disabled){background:var(--dsw-alias-label-secondary,var(--ogs-accent-bg));color:var(--ogs-accent-fg)}
 .ogs-quotas{display:flex;flex-direction:column;gap:3px;margin-top:6px}
 .ogs-quota{display:flex;align-items:center;flex-wrap:wrap;gap:2px 8px}
-.ogs-quota-name{color:var(--dsw-alias-label-tertiary,inherit);font-size:11px}
+.ogs-quota-name{color:var(--ogs-fg-muted);font-size:11px}
 .ogs-quota-meter{display:inline-flex;align-items:center;gap:5px;margin-left:auto}
 .ogs-ring{flex:none;width:18px;height:18px}
 .ogs-ring circle{fill:none;stroke-width:6}
-.ogs-ring-track{stroke:var(--dsw-alias-border-l2,rgba(127,127,127,.25))}
-.ogs-ring-used{stroke:var(--dsw-alias-state-error-primary,#e05252)}
-.ogs-ring-free{stroke:var(--dsw-alias-state-success-primary,#2e9e6a)}
-.ogs-quota-value{color:var(--dsw-alias-label-primary,inherit);font-variant-numeric:tabular-nums;font-weight:600}
-.ogs-quota-reset{color:var(--dsw-alias-label-tertiary,inherit);font-size:10px}
-.ogs-muted,.ogs-updated{color:var(--dsw-alias-label-tertiary,inherit);font-size:11px}
-.ogs-error{color:var(--dsw-alias-state-error-primary,#e05252);font-size:11px}
-.ogs-success{color:var(--dsw-alias-state-success-primary,#2e9e6a);font-size:11px}
+.ogs-ring-track{stroke:var(--ogs-border-soft)}
+.ogs-ring-used{stroke:var(--ogs-danger-color)}
+.ogs-ring-free{stroke:var(--ogs-success)}
+.ogs-quota-value{color:var(--ogs-fg);font-variant-numeric:tabular-nums;font-weight:600}
+.ogs-quota-reset{color:var(--ogs-fg-muted);font-size:10px}
+.ogs-muted,.ogs-updated{color:var(--ogs-fg-muted);font-size:11px}
+.ogs-error{color:var(--ogs-danger-color);font-size:11px}
+.ogs-success{color:var(--ogs-success);font-size:11px}
 .ogs-muted{margin-top:6px}
-.ogs-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.2))}
-.ogs-link-btn{padding:2px 4px;font-size:11px}
+.ogs-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;padding-top:8px;border-top:1px solid var(--ogs-border-soft)}
+.ogs-link-btn{padding:2px 7px;font-size:11px}
+.ogs-skeleton{display:flex;flex-direction:column;gap:5px;margin-top:6px}
+.ogs-skeleton span{display:block;height:8px;border-radius:4px;background:var(--ogs-border-soft);opacity:.6}
+.ogs-skeleton span:nth-child(2){width:72%}
+.ogs-skeleton span:nth-child(3){width:86%}
+.ogs-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+@media (max-width:600px){
+  .ogs-panel{left:0!important;right:0;bottom:0!important;width:100%!important;max-height:80vh;border-radius:14px 14px 0 0;border-left:0;border-right:0;border-bottom:0;padding:14px 14px calc(14px + env(safe-area-inset-bottom,0px))}
+  .ogs-trigger{min-height:34px;padding:0 11px}
+  .ogs-switch,.ogs-add-btn,.ogs-icon-btn,.ogs-link-btn,.ogs-text-btn,.ogs-menu-item{min-height:36px}
+  .ogs-menu-toggle{width:30px;height:30px}
+}
 `;
 
     function isRecord(value) {
@@ -763,6 +808,7 @@ window.__ModuleLoader__.load({
       let visibilityUnsubscribe = null;
       let activeAbort = null;
       let settingsSequence = 0;
+      let loadGeneration = 0;
 
       function emit() {
         for (const listener of [...listeners]) listener();
@@ -793,7 +839,7 @@ window.__ModuleLoader__.load({
         intervalId = timers.setInterval(() => {
           if (disposed || !state.open || !visibility.isVisible()) return;
           void loadQuotas({ quiet: true });
-          void syncSettings(true);
+          if (state.settings.status !== 'ready') void syncSettings(true);
         }, POLL_INTERVAL_MS);
       }
 
@@ -861,24 +907,45 @@ window.__ModuleLoader__.load({
         });
       }
 
+      function abortActiveRequest() {
+        loadGeneration += 1;
+        if (activeAbort && typeof activeAbort.abort === 'function') {
+          try {
+            activeAbort.abort();
+          } catch {
+            // Best-effort cancellation only.
+          }
+        }
+        activeAbort = null;
+        inFlight = null;
+        queuedForce = false;
+      }
+
       function loadQuotas({ force = false, quiet = false } = {}) {
         if (disposed) return Promise.resolve();
         if (inFlight) {
           if (force) queuedForce = true;
           return inFlight;
         }
+        const generation = loadGeneration;
         const hasRefs = state.refs !== null;
-        state = {
-          ...state,
-          loading: !hasRefs,
-          refreshing: hasRefs && !quiet,
-          errorKey: quiet && hasRefs ? state.errorKey : null,
-        };
-        emit();
+        const nextLoading = !hasRefs;
+        const nextRefreshing = hasRefs && !quiet;
+        const nextError = quiet && hasRefs ? state.errorKey : null;
+        if (state.loading !== nextLoading || state.refreshing !== nextRefreshing || state.errorKey !== nextError) {
+          state = {
+            ...state,
+            loading: nextLoading,
+            refreshing: nextRefreshing,
+            errorKey: nextError,
+          };
+          emit();
+        }
 
         const request = (async () => {
           await Promise.resolve();
           let requestController = null;
+          let aborted = false;
           try {
             if (typeof AbortController === 'function') {
               requestController = new AbortController();
@@ -899,23 +966,22 @@ window.__ModuleLoader__.load({
               throw new Error('invalid quota payload');
             }
             const refs = normalizeRefs(payload.refs);
-            if (disposed) return;
+            if (disposed || generation !== loadGeneration) return;
             state = { ...state, refs, lastUpdatedAt: now(), errorKey: null };
           } catch {
-            if (disposed) return;
+            if (disposed || generation !== loadGeneration) return;
+            aborted = requestController !== null && requestController.signal.aborted;
+            if (aborted) return;
             state = { ...state, errorKey: 'loadFailed' };
           } finally {
             if (activeAbort === requestController) activeAbort = null;
-            inFlight = null;
-            if (!disposed) {
-              state = { ...state, loading: false, refreshing: false };
-              emit();
-              if (queuedForce) {
-                queuedForce = false;
-                void loadQuotas({ force: true, quiet: false });
-              }
-            } else {
+            if (disposed || generation !== loadGeneration) return;
+            if (inFlight === request) inFlight = null;
+            state = { ...state, loading: false, refreshing: false };
+            emit();
+            if (queuedForce) {
               queuedForce = false;
+              void loadQuotas({ force: true, quiet: false });
             }
           }
         })();
@@ -951,8 +1017,11 @@ window.__ModuleLoader__.load({
         if (disposed || !state.open) return;
         stopPolling();
         detachVisibility();
+        abortActiveRequest();
         patch({
           open: false,
+          loading: false,
+          refreshing: false,
           switchError: null,
           addOpen: false,
           addError: null,
@@ -1387,20 +1456,21 @@ window.__ModuleLoader__.load({
         }
       }
 
+      function clearStatus() {
+        if (disposed) return;
+        if (state.notice === null
+          && state.addedRef === null
+          && (!Array.isArray(state.addedRefs) || state.addedRefs.length === 0)
+          && state.deletedRef === null) return;
+        patch({ notice: null, addedRef: null, addedRefs: [], deletedRef: null });
+      }
+
       function dispose() {
         if (disposed) return;
         disposed = true;
         stopPolling();
         detachVisibility();
-        if (activeAbort && typeof activeAbort.abort === 'function') {
-          try {
-            activeAbort.abort();
-          } catch {
-            // Best-effort cancellation only.
-          }
-        }
-        activeAbort = null;
-        queuedForce = false;
+        abortActiveRequest();
         listeners.clear();
         state = createInitialState();
       }
@@ -1417,6 +1487,7 @@ window.__ModuleLoader__.load({
         beginDelete,
         cancelDelete,
         confirmDelete,
+        clearStatus,
         showKey,
         hideKey,
         copyKey,
@@ -1491,6 +1562,40 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function renderSummary(state, t) {
+      const settings = state.settings;
+      if (!isRecord(settings) || settings.status !== 'ready'
+        || typeof settings.activeRef !== 'string' || settings.activeRef.length === 0) return null;
+      const ref = settings.activeRef;
+      const entry = isRecord(state.refs) ? state.refs[ref] : null;
+      const customLabel = isRecord(state.labels) && typeof state.labels[ref] === 'string'
+        ? state.labels[ref]
+        : null;
+      let stats;
+      if (!isRecord(entry) || entry.configured === false) {
+        stats = h('div', { className: 'ogs-summary-empty' }, t('unavailable'));
+      } else if (!entry.ok) {
+        stats = h('div', { className: 'ogs-summary-empty' }, t(entry.errorKey || 'keyError'));
+      } else {
+        stats = h('div', { className: 'ogs-summary-stats' }, WINDOWS.map((name) => {
+          const bucket = entry.usage ? entry.usage[name] : null;
+          const remaining = remainingPercent(bucket && bucket.percent);
+          return h('div', { className: 'ogs-summary-stat', key: name },
+            h('span', { className: 'ogs-summary-stat-name' }, t(name)),
+            h('span', { className: 'ogs-summary-stat-value' },
+              remaining === null ? t('unavailable') : t('remaining', { value: formatPercentNumber(remaining) })),
+          );
+        }));
+      }
+      return h('div', { className: 'ogs-summary' },
+        h('div', { className: 'ogs-summary-head' },
+          customLabel ? h('span', { className: 'ogs-label' }, customLabel) : null,
+          h('span', { className: 'ogs-summary-ref' }, t('activeRef', { ref })),
+        ),
+        stats,
+      );
+    }
+
     function renderQuotaRow(ref, state, actions, t, renameRefs, restoreRename) {
       const entry = state.refs ? state.refs[ref] : null;
       const active = state.settings.status === 'ready' && state.settings.activeRef === ref;
@@ -1522,7 +1627,13 @@ window.__ModuleLoader__.load({
 
       let body;
       if (entry === null) {
-        body = h('div', { className: 'ogs-muted' }, state.loading || state.refreshing ? t('loading') : t('unavailable'));
+        body = state.loading || state.refreshing
+          ? h('div', { className: 'ogs-skeleton-wrap' },
+              h('span', { className: 'ogs-sr-only' }, t('loading')),
+              h('div', { className: 'ogs-skeleton', 'aria-hidden': 'true' },
+                h('span'), h('span'), h('span')),
+            )
+          : h('div', { className: 'ogs-muted' }, t('unavailable'));
       } else if (entry.configured === false) {
         body = h('div', { className: 'ogs-muted' }, t('notConfigured'));
       } else if (!entry.ok) {
@@ -1599,7 +1710,7 @@ window.__ModuleLoader__.load({
         : null;
 
       // The value is masked by default; the raw value renders only after an
-      // explicit Show click and lives exclusively in transient state.
+      // explicit Show action and lives exclusively in transient state.
       const keyBlock = rowConfigured
         ? h('div', { className: 'ogs-key-block' },
             revealed !== null && typeof revealed.value === 'string'
@@ -1618,16 +1729,7 @@ window.__ModuleLoader__.load({
                   onClick: () => actions.showKey(ref),
                 }, t('hideValue')),
               ]
-              : [
-                h('code', { className: 'ogs-key-value', 'aria-hidden': 'true' }, MASKED_KEY_VALUE),
-                h('button', {
-                  type: 'button',
-                  className: 'ogs-text-btn',
-                  'aria-label': t('showValueAria', { ref }),
-                  disabled: state.revealingRef !== null,
-                  onClick: () => actions.showKey(ref),
-                }, t('showValue')),
-              ])
+              : h('code', { className: 'ogs-key-value', 'aria-hidden': 'true' }, MASKED_KEY_VALUE))
         : null;
 
       const revealErrorNode = revealError !== null
@@ -1656,52 +1758,108 @@ window.__ModuleLoader__.load({
         ? h('div', { className: 'ogs-error', role: 'alert' }, t(deleteError.key || 'deleteFailed'))
         : null;
 
-      return h('div', { className: rowClass, role: 'listitem', key: ref },
-        h('div', { className: 'ogs-row-head' },
-          h('div', { className: 'ogs-row-title' },
-            customLabel ? h('span', { className: 'ogs-label' }, customLabel) : null,
-            h('span', { className: customLabel ? 'ogs-ref ogs-ref-secondary' : 'ogs-ref' }, ref),
-          ),
-          h('div', { className: 'ogs-row-actions' },
-            editing
-              ? null
-              : h('button', {
-                type: 'button',
-                className: 'ogs-text-btn',
-                'aria-label': t('renameAria', { ref }),
-                ref: renameRefs ? (el) => { renameRefs[ref] = el; } : undefined,
-                onClick: () => actions.beginRename(ref),
-              }, t('rename')),
-            !editing && customLabel
+      const dotClass = active
+        ? 'ogs-dot ogs-dot-active'
+        : entry === null || rowUnconfigured
+          ? 'ogs-dot'
+          : entry.ok
+            ? 'ogs-dot ogs-dot-ok'
+            : 'ogs-dot ogs-dot-error';
+
+      const closeMenu = (event) => {
+        if (event && event.currentTarget && typeof event.currentTarget.closest === 'function') {
+          const details = event.currentTarget.closest('details');
+          if (details) details.open = false;
+        }
+      };
+
+      const menuNode = editing
+        ? null
+        : h('details', { className: 'ogs-menu' },
+          h('summary', {
+            className: 'ogs-menu-toggle',
+            'aria-label': t('menuAria', { ref }),
+            title: t('menu'),
+          }, '⋯'),
+          h('div', { className: 'ogs-menu-items', role: 'menu' },
+            h('button', {
+              type: 'button',
+              className: 'ogs-menu-item',
+              role: 'menuitem',
+              'aria-label': t('renameAria', { ref }),
+              ref: renameRefs ? (el) => { renameRefs[ref] = el; } : undefined,
+              onClick: (event) => {
+                closeMenu(event);
+                actions.beginRename(ref);
+              },
+            }, t('rename')),
+            customLabel
               ? h('button', {
                 type: 'button',
-                className: 'ogs-text-btn',
+                className: 'ogs-menu-item',
+                role: 'menuitem',
                 'aria-label': t('renameResetAria', { ref }),
-                onClick: () => {
+                onClick: (event) => {
+                  closeMenu(event);
                   actions.resetLabel(ref);
                   restoreRename(ref);
                 },
               }, t('renameReset'))
               : null,
-            rowConfigured && !editing
+            rowConfigured
               ? h('button', {
                 type: 'button',
-                className: 'ogs-text-btn ogs-danger',
+                className: 'ogs-menu-item',
+                role: 'menuitem',
+                'aria-label': t(revealed ? 'hideValueAria' : 'showValueAria', { ref }),
+                disabled: state.revealingRef !== null,
+                onClick: (event) => {
+                  closeMenu(event);
+                  actions.showKey(ref);
+                },
+              }, t(revealed ? 'hideValue' : 'showValue'))
+              : null,
+            rowConfigured
+              ? h('button', {
+                type: 'button',
+                className: 'ogs-menu-item ogs-danger',
+                role: 'menuitem',
                 disabled: active || state.deletingRef !== null || confirmingDelete,
                 title: active ? t('deleteActive') : undefined,
                 'aria-label': active ? t('deleteActive') : t('deleteKeyAria', { ref }),
-                onClick: () => actions.beginDelete(ref),
+                onClick: (event) => {
+                  closeMenu(event);
+                  actions.beginDelete(ref);
+                },
               }, deleting ? t('deletingKey') : t('deleteKey'))
               : null,
-            h('button', {
-              type: 'button',
-              className: active ? 'ogs-switch ogs-switch-active' : 'ogs-switch',
-              disabled: !canSwitch || active,
-              'aria-label': t('switchAria', { ref }),
-              onClick: () => actions.choose(ref),
-            }, switching ? t('switching') : active ? t('active') : rowUnconfigured ? t('notConfigured') : t('switch')),
           ),
+        );
+
+      const actionControl = active
+        ? h('span', { className: 'ogs-badge ogs-badge-active' }, t('active'))
+        : rowUnconfigured
+          ? h('span', { className: 'ogs-badge' }, t('notConfigured'))
+          : h('button', {
+            type: 'button',
+            className: switching ? 'ogs-switch ogs-switch-active' : 'ogs-switch',
+            disabled: !canSwitch || switching,
+            'aria-label': t('switchAria', { ref }),
+            onClick: () => actions.choose(ref),
+          }, switching ? t('switching') : t('switch'));
+
+      return h('div', { className: rowClass, role: 'listitem', key: ref },
+        h('div', { className: 'ogs-row-head' },
+          h('div', { className: 'ogs-row-title' },
+            h('span', { className: dotClass, 'aria-hidden': 'true' }),
+            h('div', { className: 'ogs-row-text' },
+              customLabel ? h('span', { className: 'ogs-label' }, customLabel) : null,
+              h('span', { className: customLabel ? 'ogs-ref ogs-ref-secondary' : 'ogs-ref' }, ref),
+            ),
+          ),
+          h('div', { className: 'ogs-row-actions' }, actionControl),
         ),
+        menuNode,
         renameForm,
         keyBlock,
         deleteConfirmNode,
@@ -1749,20 +1907,19 @@ window.__ModuleLoader__.load({
       if (settings.status === 'ready' && settings.activeRef && !KEY_REFS.includes(settings.activeRef)) {
         messages.push(h('div', { key: 'unknown-active', className: 'ogs-note' }, tr('unknownActive')));
       }
-      if (state.notice === 'switched') {
-        messages.push(h('div', { key: 'switched', className: 'ogs-success', role: 'status' }, tr('switched')));
-      }
       if (state.switchError) {
         messages.push(h('div', { key: 'switch-error', className: 'ogs-error', role: 'alert' }, switchErrorText(state.switchError, tr)));
       }
       const addedRefs = Array.isArray(state.addedRefs) ? state.addedRefs : [];
-      if (addedRefs.length > 1) {
-        messages.push(h('div', { key: 'added-keys', className: 'ogs-success', role: 'status' }, tr('addedKeys', { refs: addedRefs.join(', ') })));
-      } else if (state.addedRef) {
-        messages.push(h('div', { key: 'added-key', className: 'ogs-success', role: 'status' }, tr('addedKey', { ref: state.addedRef })));
-      }
+      let toastText = null;
       if (state.deletedRef) {
-        messages.push(h('div', { key: 'deleted-key', className: 'ogs-success', role: 'status' }, tr('deletedKey', { ref: state.deletedRef })));
+        toastText = tr('deletedKey', { ref: state.deletedRef });
+      } else if (addedRefs.length > 1) {
+        toastText = tr('addedKeys', { refs: addedRefs.join(', ') });
+      } else if (state.addedRef) {
+        toastText = tr('addedKey', { ref: state.addedRef });
+      } else if (state.notice === 'switched') {
+        toastText = tr('switched');
       }
       if (state.addError) {
         messages.push(h('div', { key: 'add-error', className: 'ogs-error', role: 'alert' }, tr(state.addError)));
@@ -1770,11 +1927,20 @@ window.__ModuleLoader__.load({
       if (state.errorKey) {
         messages.push(h('div', { key: 'quota-error', className: 'ogs-error', role: 'alert' }, tr(state.errorKey)));
       }
+      if (settings.status === 'error' && settings.errorKey === 'providerMissing') {
+        messages.push(h('div', { key: 'provider-hint', className: 'ogs-note' },
+          tr('providerHint'),
+          h('pre', { className: 'ogs-config' }, '- id: llm-pi-ai\n  config:\n    providers:\n      opencode-go:\n        apiKeyEnv: OPENCODE_GO_API_KEY'),
+        ));
+      }
 
       const showLabel = wide !== false;
-      const activeLine = settings.status === 'ready' && settings.activeRef
-        ? tr('activeRef', { ref: settings.activeRef })
-        : tr('subtitle');
+      const summaryNode = renderSummary(state, tr);
+      const toastNode = toastText === null
+        ? null
+        : h('div', { className: 'ogs-toast', role: 'status' }, toastText);
+      const anyConfigured = isRecord(state.refs)
+        && KEY_REFS.some((ref) => isRecord(state.refs[ref]) && state.refs[ref].configured !== false);
       const updatedTime = formatUpdatedTime(state.lastUpdatedAt);
       const updatedLine = updatedTime === null ? tr('notUpdated') : tr('updated', { time: updatedTime });
 
@@ -1796,7 +1962,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'ogs-head' },
           h('div', { className: 'ogs-head-text' },
             h('div', { className: 'ogs-title' }, tr('title')),
-            h('div', { className: 'ogs-sub' }, activeLine),
+            h('div', { className: 'ogs-sub' }, tr('subtitle')),
           ),
           h('button', {
             type: 'button',
@@ -1807,8 +1973,13 @@ window.__ModuleLoader__.load({
             title: tr('refresh'),
           }, state.loading || state.refreshing ? '…' : '↻'),
         ),
+        summaryNode,
+        toastNode,
         messages.length > 0
           ? h('div', { className: 'ogs-messages', 'aria-live': 'polite' }, messages)
+          : null,
+        isRecord(state.refs) && !anyConfigured
+          ? h('div', { className: 'ogs-empty' }, tr('noKeysHint'))
           : null,
         h('div', { className: 'ogs-list', role: 'list' },
           KEY_REFS.filter((ref) => rowVisible(ref, state))
@@ -1941,17 +2112,32 @@ window.__ModuleLoader__.load({
           if (!triggerEl) return;
           const panelEl = panelRef.current;
           const panelHeight = panelEl && panelEl.offsetHeight > 0 ? panelEl.offsetHeight : null;
-          setPanelPlacement(computePanelPlacement(
+          const next = computePanelPlacement(
             triggerEl.getBoundingClientRect(),
             { width: window.innerWidth, height: window.innerHeight },
-            360,
+            380,
             panelHeight,
-          ));
+          );
+          setPanelPlacement((previous) => {
+            if (previous && next
+              && previous.left === next.left
+              && previous.bottom === next.bottom
+              && previous.width === next.width) return previous;
+            return next;
+          });
         };
         update();
         window.addEventListener('resize', update);
-        return () => window.removeEventListener('resize', update);
-      }, [state]);
+        let observer = null;
+        if (typeof ResizeObserver === 'function' && panelRef.current) {
+          observer = new ResizeObserver(update);
+          observer.observe(panelRef.current);
+        }
+        return () => {
+          window.removeEventListener('resize', update);
+          if (observer !== null) observer.disconnect();
+        };
+      }, [state.open]);
 
       React.useEffect(() => {
         if (!state.open) return undefined;
@@ -1975,6 +2161,16 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => () => controller.close(), [controller]);
 
+      React.useEffect(() => {
+        const hasStatus = state.notice === 'switched'
+          || state.addedRef !== null
+          || (Array.isArray(state.addedRefs) && state.addedRefs.length > 0)
+          || state.deletedRef !== null;
+        if (!hasStatus) return undefined;
+        const timer = setTimeout(() => controller.clearStatus(), 4000);
+        return () => clearTimeout(timer);
+      }, [state.notice, state.addedRef, state.addedRefs, state.deletedRef, controller]);
+
       const actions = React.useMemo(() => ({
         toggle: controller.toggle,
         close: closeAndFocus,
@@ -1986,6 +2182,7 @@ window.__ModuleLoader__.load({
         beginDelete: controller.beginDelete,
         cancelDelete: controller.cancelDelete,
         confirmDelete: controller.confirmDelete,
+        clearStatus: controller.clearStatus,
         showKey: controller.showKey,
         copyKey: controller.copyKey,
         beginRename: controller.beginRename,

@@ -974,7 +974,7 @@ test('caches failed per-ref results until refresh=1', async () => {
   assert.equal(refreshed.json.refs[REFS[0]].usage.rolling.percent, 4)
 })
 
-test('expires cached entries after the 25 second TTL', async () => {
+test('expires cached entries after the 90 second TTL', async () => {
   let count = 0
   let clock = FIXED_NOW
   const host = createHost(resolveFrom(KEYS), {
@@ -993,7 +993,7 @@ test('expires cached entries after the 25 second TTL', async () => {
   assert.equal(host.calls.length, 3)
   assert.equal(first.json.refs[REFS[0]].usage.rolling.percent, 1)
 
-  clock += 24_999
+  clock += 89_999
   const cached = await callRoute(host)
   assert.equal(host.calls.length, 3)
   assert.equal(cached.json.refs[REFS[0]].usage.rolling.percent, 1)
@@ -1002,4 +1002,29 @@ test('expires cached entries after the 25 second TTL', async () => {
   const expired = await callRoute(host)
   assert.equal(host.calls.length, 6)
   assert.equal(expired.json.refs[REFS[0]].usage.rolling.percent, 2)
+})
+
+test('coalesces concurrent requests for one ref into a single upstream fetch', async () => {
+  let release = null
+  let started = 0
+  const gate = new Promise((resolve) => { release = resolve })
+  const host = createHost(resolveFrom({ [REFS[0]]: KEYS[REFS[0]] }), {
+    responders: {
+      [KEYS[REFS[0]]]: async () => {
+        started += 1
+        await gate
+        return upstreamJson(200, { usage: makeUsage({ rolling: 7, weekly: 8, monthly: 9 }) })
+      },
+    },
+  })
+
+  const first = callRoute(host)
+  const second = callRoute(host)
+  await new Promise((resolve) => setImmediate(resolve))
+  release()
+  const [a, b] = await Promise.all([first, second])
+  assert.equal(started, 1)
+  assert.equal(host.calls.length, 1)
+  assert.equal(a.json.refs[REFS[0]].usage.rolling.percent, 7)
+  assert.equal(b.json.refs[REFS[0]].usage.rolling.percent, 7)
 })

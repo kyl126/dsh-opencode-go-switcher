@@ -27,7 +27,7 @@ const KEY_VALUE_LIMIT_CHARS = 4096
 const USAGE_URL = 'https://opencode.ai/zen/go/v1/usage'
 const USER_AGENT = 'opencode-go-switcher/0.1'
 const UPSTREAM_TIMEOUT_MS = 10_000
-const CACHE_TTL_MS = 25_000
+const CACHE_TTL_MS = 90_000
 
 const CREDENTIAL_REFS = [
   'OPENCODE_GO_API_KEY',
@@ -60,6 +60,7 @@ function defaultFetch(...args) {
  */
 export function apply(ctx, config = {}) {
   const cache = new Map()
+  const inFlight = new Map()
   const deps = {
     now: config?.now ?? Date.now,
     fetch: config?.fetch ?? defaultFetch,
@@ -70,7 +71,7 @@ export function apply(ctx, config = {}) {
       const disposeUsage = ctx.webServer.register({
         kind: 'exact',
         path: ROUTE_PATH,
-        handler: (req, res) => handleRequest(ctx, cache, deps, req, res),
+        handler: (req, res) => handleRequest(ctx, cache, inFlight, deps, req, res),
       })
       const disposeAdd = ctx.webServer.register({
         kind: 'exact',
@@ -113,7 +114,7 @@ function rejectUntrusted(ctx, req, res) {
   return true
 }
 
-async function handleRequest(ctx, cache, deps, req, res) {
+async function handleRequest(ctx, cache, inFlight, deps, req, res) {
   try {
     if (rejectUntrusted(ctx, req, res)) return
 
@@ -130,7 +131,7 @@ async function handleRequest(ctx, cache, deps, req, res) {
 
     const refresh = url.searchParams.get('refresh') === '1'
     const results = await Promise.all(
-      CREDENTIAL_REFS.map((ref) => resolveRef(ctx, cache, deps, ref, refresh)),
+      CREDENTIAL_REFS.map((ref) => resolveRef(ctx, cache, inFlight, deps, ref, refresh)),
     )
 
     const refs = {}
@@ -379,7 +380,7 @@ async function readJsonBody(req, limitBytes) {
   }
 }
 
-async function resolveRef(ctx, cache, deps, ref, refresh) {
+async function resolveRef(ctx, cache, inFlight, deps, ref, refresh) {
   let resolved
   try {
     resolved = await ctx.credentials.resolve(ref)
@@ -397,11 +398,21 @@ async function resolveRef(ctx, cache, deps, ref, refresh) {
   if (!refresh) {
     const hit = cache.get(ref)
     if (hit !== undefined && deps.now() < hit.expiresAt) return hit.result
+    const pending = inFlight.get(ref)
+    if (pending !== undefined) return pending
   }
 
-  const result = await fetchUsage(deps, value)
-  cache.set(ref, { expiresAt: deps.now() + CACHE_TTL_MS, result })
-  return result
+  const request = (async () => {
+    const result = await fetchUsage(deps, value)
+    cache.set(ref, { expiresAt: deps.now() + CACHE_TTL_MS, result })
+    return result
+  })()
+  inFlight.set(ref, request)
+  try {
+    return await request
+  } finally {
+    if (inFlight.get(ref) === request) inFlight.delete(ref)
+  }
 }
 
 async function fetchUsage(deps, key) {

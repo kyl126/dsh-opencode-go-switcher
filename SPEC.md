@@ -21,6 +21,7 @@ The base three references are always shown. `_4`–`_6` are shown only when conf
 2. Clicking the plugin control opens a dropdown that lists the key slots and shows which one is currently active. The popup anchors by its right edge to the trigger's right edge and expands up/left (from the top-left), clamped inside the viewport; a zero-size trigger rect falls back safely.
 3. Selecting another key makes it the active `opencode-go` API key for subsequent LLM requests, without restarting DSH and without hand-editing files. Only the explicit switch button may call `settings.mutate`; the plugin never auto-switches keys.
 4. The dropdown shows each key's live remaining OpenCode Go usage allowance, refreshed from OpenCode Go, for the rolling (5-hour), weekly, and monthly windows. Each window's reset time is shown directly after that window's remaining percentage, not grouped separately at the bottom. Each window has a small ring with green for remaining available quota and red for used quota.
+    - While open and visible the client polls quotas every 60 seconds; full settings reads happen only on open, manual refresh, visibility resume, and after user actions (or as a retry while settings are unavailable). The host caches each ref's usage for 90 seconds and coalesces concurrent in-flight fetches; closing the panel aborts the in-flight quota request.
 5. All configured keys are fetched in parallel and displayed together, so the user can compare several keys' quotas at the same time.
 6. Six credential references are recognized by the UI and host quota lookup. Keys are referenced by credential reference name only; key values are never displayed, logged, persisted, or returned to the browser by the host (except the explicit Show-value action described below).
 7. The control must fit the existing DSH Web conversation composer-dock/status-row UI (not the crowded sidebar footer), support Chinese and English, and work in both light and dark themes.
@@ -31,6 +32,7 @@ The base three references are always shown. `_4`–`_6` are shown only when conf
 12. Rename: each key row (including the active key) offers an inline non-secret display label. Labels are trimmed, control-character-stripped, capped at 32 characters, persisted in a namespaced `localStorage` entry with a safe in-memory fallback, and rendered as plain React text. Rename never changes the active ref, `apiKeyEnv`, credentials, or settings; a reset-to-default action removes the label. Escape cancels rename without closing the panel.
 13. Explicit reveal: clicking Show on one row may fetch that single allowlisted ref's value through the trusted same-origin host route; the value stays only in transient UI state and clears on hide, close, switch, or dispose.
 14. Security docs must state that display labels are non-secret, transient browser key input for Add is permitted, and key values are never persisted or logged.
+15. Information hierarchy and feedback: the panel shows a summary card for the active key at the top; per-key secondary actions (rename, reset label, show/hide value, delete) live in an overflow menu while switching stays the primary row action; loading uses skeletons, success feedback uses a transient toast, empty and provider-missing states provide guidance; colors are semantic theme tokens that follow DSH light/dark mode; on narrow screens (≤600px) the panel becomes a bottom sheet with touch-sized controls; delete retains the high-contrast inverse style in light mode and follows the theme in dark mode.
 
 ## Acceptance criteria
 
@@ -42,7 +44,7 @@ The base three references are always shown. `_4`–`_6` are shown only when conf
 - Delete-key tests cover confirmation, host-side allowlist/configured/writable checks, active-key refusal, failures with safe messages, label removal, quota refresh, no settings mutation, and no value leaks.
 - Rename tests cover save/persist across reloads/reset/Escape, label sanitization and safe React rendering, and no credential or settings changes.
 - Resilience tests cover a per-key upstream failure remaining in its row while other keys and switching stay usable.
-- Unit tests cover host lookup, six-ref allowlist, sanitization, errors, missing refs, caching/refresh, client rendering, polling lifecycle, switching and conflict handling, top-left placement, Add (single/multiple), Delete, and Rename. Tests use mocks and never call the live API with real keys.
+- Unit tests cover host lookup, six-ref allowlist, sanitization, errors, missing refs, caching/refresh/coalescing, client rendering, polling lifecycle (60s quota polling, no full settings read per tick, abort on close), switching and conflict handling, top-left placement, summary/overflow menus/toast/empty/provider guidance, Add (single/multiple), Delete, and Rename. Tests use mocks and never call the live API with real keys.
 - The plugin is installed into the local DSH desktop profile and verified in the running Web GUI.
 
 ## Out of scope

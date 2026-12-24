@@ -1377,7 +1377,7 @@ test('opening loads settings and quotas and polls only while open and visible', 
   assert.equal(calls[0].init.headers.Accept, 'application/json');
   assert.equal('Authorization' in calls[0].init.headers, false);
   assert.equal(timers.active.size, 1);
-  assert.equal([...timers.active.values()][0].ms, 30000);
+  assert.equal([...timers.active.values()][0].ms, 60000);
   assert.equal(visibility.listenerCount(), 1);
 
   let state = controller.getSnapshot();
@@ -1397,20 +1397,20 @@ test('opening loads settings and quotas and polls only while open and visible', 
   assert.equal(calls.length, 2);
   assert.equal(calls[1].url, '/opencode-go-usage');
   assert.equal(controller.getSnapshot().refs[REFS[0]].usage.monthly.percent, 55);
-  assert.equal(settings.calls.describe, 2, 'polling refreshes the active setting');
+  assert.equal(settings.calls.describe, 1, 'polling does not re-read the entire settings document');
 
   visibility.set(false);
   await settle();
   assert.equal(timers.active.size, 0);
   assert.equal(calls.length, 2);
-  assert.equal(settings.calls.describe, 2);
+  assert.equal(settings.calls.describe, 1);
 
   visibility.set(true);
   await settle();
   assert.equal(timers.active.size, 1);
   assert.equal(calls.length, 3);
   assert.equal(controller.getSnapshot().refs[REFS[0]].usage.weekly.percent, 9);
-  assert.equal(settings.calls.describe, 3, 'becoming visible refreshes the active setting');
+  assert.equal(settings.calls.describe, 2, 'becoming visible refreshes the active setting');
 
   const secondInterval = [...timers.active.values()][0];
   controller.close();
@@ -1428,7 +1428,7 @@ test('opening loads settings and quotas and polls only while open and visible', 
   assert.equal(timers.active.size, 1);
   assert.equal(visibility.listenerCount(), 1);
   assert.equal(calls.length, 4);
-  assert.equal(settings.calls.describe, 4, 'reopening refreshes the active setting');
+  assert.equal(settings.calls.describe, 3, 'reopening refreshes the active setting');
 
   const intervalBeforeDispose = [...timers.active.values()][0];
   controller.dispose();
@@ -1437,6 +1437,101 @@ test('opening loads settings and quotas and polls only while open and visible', 
   intervalBeforeDispose.fn();
   await settle();
   assert.equal(calls.length, 4);
+});
+
+test('closing the panel aborts the in-flight quota request and reopening starts a fresh one', async () => {
+  const pending = [];
+  const timers = createTimers();
+  const visibility = createVisibility(true);
+  const settings = createSettings();
+  const controller = createController({
+    fetchImpl: (url, init) => new Promise((resolve, reject) => {
+      pending.push({ url, init, resolve, reject });
+      if (init && init.signal) {
+        init.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      }
+    }),
+    settings,
+    timers,
+    visibility,
+    clock: () => FIXED_NOW,
+  });
+
+  controller.open();
+  await settle();
+  assert.equal(pending.length, 1);
+  controller.close();
+  await settle();
+  assert.equal(controller.getSnapshot().open, false);
+  assert.equal(pending[0].init.signal.aborted, true);
+
+  controller.open();
+  await settle();
+  assert.equal(pending.length, 2);
+  pending[1].resolve(okResponse());
+  await settle();
+  const state = controller.getSnapshot();
+  assert.equal(state.loading, false);
+  assert.equal(state.errorKey, null);
+  assert.equal(state.refs[REFS[0]].usage.monthly.percent, 40);
+  controller.dispose();
+});
+
+test('renderControl exposes the active summary, overflow menus, toast, and empty guidance', async () => {
+  const en = (key, params) => translate(key, params, 'en');
+  const { controller } = await openLoaded();
+  const state = controller.getSnapshot();
+  const tree = renderControl({ state, actions: createActions(), t: en, wide: false });
+  const summary = findAll(tree, (node) => node.props?.className === 'ogs-summary');
+  assert.equal(summary.length, 1);
+  assert.match(textOf(summary[0]), /Active: OPENCODE_GO_API_KEY/);
+  assert.equal(
+    findAll(tree, (node) => node.props?.className === 'ogs-summary-stat').length,
+    3,
+  );
+  assert.equal(
+    findAll(tree, (node) => node.type === 'details' && node.props?.className === 'ogs-menu').length,
+    3,
+  );
+  controller.dispose();
+
+  const toastState = { ...state, notice: 'switched' };
+  const toastTree = renderControl({ state: toastState, actions: createActions(), t: en, wide: false });
+  assert.match(textOf(toastTree), /Active key updated\./);
+  assert.equal(findAll(toastTree, (node) => node.props?.className === 'ogs-toast').length, 1);
+
+  const emptyRefs = {};
+  for (const ref of REFS) emptyRefs[ref] = { configured: false };
+  const empty = await openLoaded({ responder: async () => okResponse(emptyRefs) });
+  const emptyTree = renderControl({
+    state: empty.controller.getSnapshot(),
+    actions: createActions(),
+    t: en,
+    wide: false,
+  });
+  assert.match(textOf(emptyTree), /No keys configured yet/);
+  empty.controller.dispose();
+
+  const providerState = {
+    ...state,
+    settings: { status: 'error', writable: false, activeRef: null, errorKey: 'providerMissing' },
+  };
+  const providerTree = renderControl({ state: providerState, actions: createActions(), t: en, wide: false });
+  assert.match(textOf(providerTree), /Add an opencode-go provider/);
+  assert.equal(findAll(providerTree, (node) => node.props?.className === 'ogs-config').length, 1);
+});
+
+test('clearStatus clears transient success feedback', async () => {
+  const { controller } = await openLoaded();
+  await controller.choose(REFS[1]);
+  await settle();
+  assert.equal(controller.getSnapshot().notice, 'switched');
+  controller.clearStatus();
+  assert.equal(controller.getSnapshot().notice, null);
+  assert.deepEqual(controller.getSnapshot().addedRefs, []);
+  assert.equal(controller.getSnapshot().addedRef, null);
+  assert.equal(controller.getSnapshot().deletedRef, null);
+  controller.dispose();
 });
 
 test('manual refresh coalesces into one queued forced request without overlap', async () => {
@@ -1671,9 +1766,8 @@ test('renderControl shows quotas, active selection, switch actions, and localize
   assert.match(rows[0].props.className, /ogs-row-active/);
   assert.match(textOf(rows[0]), /Active/);
   const switches = findAll(tree, (node) => node.type === 'button' && String(node.props?.className).includes('ogs-switch'));
-  assert.equal(switches.length, 3);
-  assert.equal(switches[0].props.disabled, true);
-  assert.equal(switches[1].props.disabled, false);
+  assert.equal(switches.length, 2, 'the active key renders a badge instead of a switch button');
+  assert.equal(switches.every((node) => node.props.disabled === false), true);
   const secondSwitch = switches.find((node) => node.props['aria-label'] === `Use ${REFS[1]}`);
   assert.ok(secondSwitch);
   secondSwitch.props.onClick();
