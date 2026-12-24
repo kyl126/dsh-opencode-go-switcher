@@ -256,7 +256,9 @@ window.__ModuleLoader__.load({
 .ogs-note{color:var(--ogs-fg-muted);font-size:11px}
 .ogs-empty{margin:0 0 8px;color:var(--ogs-fg-muted);font-size:11px}
 .ogs-config{margin:4px 0 0;padding:6px 8px;border:1px solid var(--ogs-border-soft);border-radius:var(--dsw-radius-sm,6px);background:var(--ogs-bg-raised);color:var(--ogs-fg-2);font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Consolas,monospace);font-size:10px;line-height:1.5;white-space:pre-wrap;user-select:text}
-.ogs-list{display:flex;flex-direction:column;gap:6px}
+.ogs-list{display:block;overflow-y:auto;max-height:70vh;scroll-snap-type:y mandatory;overscroll-behavior:contain;scrollbar-width:none;transition:height .22s cubic-bezier(.22,.8,.3,1)}
+.ogs-list::-webkit-scrollbar{display:none}
+.ogs-page{display:flex;flex-direction:column;gap:6px;padding-bottom:6px;scroll-snap-align:start;scroll-snap-stop:always}
 .ogs-row{position:relative;padding:10px;border:1px solid var(--ogs-border-soft);border-radius:var(--dsw-radius-md,8px);background:var(--ogs-bg-raised)}
 .ogs-row.ogs-row-active{border-color:var(--ogs-accent)}
 .ogs-row-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding-right:30px}
@@ -1899,6 +1901,7 @@ window.__ModuleLoader__.load({
       addButtonRef,
       renameButtonRefs,
       focusRestore,
+      listRef,
     }) {
       const tr = resolveT(t);
       const restore = isRecord(focusRestore) ? focusRestore : null;
@@ -1954,12 +1957,17 @@ window.__ModuleLoader__.load({
 
       const showLabel = wide !== false;
       const collapsed = state.collapsed === true;
-      const summaryNode = renderSummary(state, tr);
+      const summaryNode = collapsed ? renderSummary(state, tr) : null;
       const toastNode = toastText === null
         ? null
         : h('div', { className: 'ogs-toast', role: 'status' }, toastText);
       const anyConfigured = isRecord(state.refs)
         && KEY_REFS.some((ref) => isRecord(state.refs[ref]) && state.refs[ref].configured !== false);
+      const visibleRefs = KEY_REFS.filter((ref) => rowVisible(ref, state));
+      const pages = [];
+      for (let index = 0; index < visibleRefs.length; index += 2) {
+        pages.push(visibleRefs.slice(index, index + 2));
+      }
       const updatedTime = formatUpdatedTime(state.lastUpdatedAt);
       const updatedLine = updatedTime === null ? tr('notUpdated') : tr('updated', { time: updatedTime });
 
@@ -2012,9 +2020,12 @@ window.__ModuleLoader__.load({
           : null,
         collapsed
           ? null
-          : h('div', { className: 'ogs-list', role: 'list' },
-            KEY_REFS.filter((ref) => rowVisible(ref, state))
-              .map((ref) => renderQuotaRow(ref, state, actions, tr, renameRefs, restoreRename)),
+          : h('div', { className: 'ogs-list', role: 'list', ref: listRef },
+            pages.map((pageRefs, pageIndex) => h('div', {
+              className: 'ogs-page',
+              role: 'presentation',
+              key: pageIndex,
+            }, pageRefs.map((ref) => renderQuotaRow(ref, state, actions, tr, renameRefs, restoreRename)))),
           ),
         collapsed
           ? null
@@ -2112,6 +2123,7 @@ window.__ModuleLoader__.load({
       const rootRef = React.useRef(null);
       const triggerRef = React.useRef(null);
       const panelRef = React.useRef(null);
+      const listRef = React.useRef(null);
       const addInputRef = React.useRef(null);
       const addButtonRef = React.useRef(null);
       const renameButtonRefs = React.useRef({});
@@ -2171,6 +2183,78 @@ window.__ModuleLoader__.load({
           if (observer !== null) observer.disconnect();
         };
       }, [state.open]);
+
+      React.useLayoutEffect(() => {
+        if (!state.open || state.collapsed === true) return undefined;
+        const container = listRef.current;
+        if (!container || typeof window === 'undefined') return undefined;
+        let timer = null;
+        let observer = null;
+        const pages = () => Array.from(container.querySelectorAll('.ogs-page'));
+        const topOf = (page) => page.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
+        const applyHeight = (page) => {
+          if (!page) return;
+          container.style.height = `${page.offsetHeight}px`;
+        };
+        const nearest = () => {
+          const all = pages();
+          if (all.length === 0) return null;
+          let best = all[0];
+          let bestDistance = Infinity;
+          for (const page of all) {
+            const distance = Math.abs(topOf(page) - container.scrollTop);
+            if (distance < bestDistance) {
+              best = page;
+              bestDistance = distance;
+            }
+          }
+          return best;
+        };
+        const snap = () => {
+          const page = nearest();
+          if (!page) return;
+          applyHeight(page);
+          const target = topOf(page);
+          if (Math.abs(container.scrollTop - target) > 1) {
+            if (typeof container.scrollTo === 'function') {
+              container.scrollTo({ top: target, behavior: 'smooth' });
+            } else {
+              container.scrollTop = target;
+            }
+          }
+        };
+        const onScroll = () => {
+          if (timer !== null) clearTimeout(timer);
+          timer = setTimeout(snap, 140);
+        };
+        applyHeight(nearest() || pages()[0]);
+        container.addEventListener('scroll', onScroll, { passive: true });
+        if (typeof ResizeObserver === 'function') {
+          observer = new ResizeObserver(() => {
+            const page = nearest();
+            if (page) applyHeight(page);
+          });
+          for (const page of pages()) observer.observe(page);
+        }
+        return () => {
+          container.removeEventListener('scroll', onScroll);
+          if (timer !== null) clearTimeout(timer);
+          if (observer !== null) observer.disconnect();
+          container.style.height = '';
+        };
+      }, [
+        state.open,
+        state.collapsed,
+        state.refs,
+        state.settings.status,
+        state.settings.activeRef,
+        state.labels,
+        state.renamingRef,
+        state.revealed,
+        state.confirmDeleteRef,
+        state.deletingRef,
+        state.adding,
+      ]);
 
       React.useEffect(() => {
         if (!state.open) return undefined;
@@ -2237,6 +2321,7 @@ window.__ModuleLoader__.load({
         addButtonRef,
         renameButtonRefs: renameButtonRefs.current,
         focusRestore,
+        listRef,
       });
       return h('div', { ref: rootRef, style: { display: 'contents' } }, element);
     }

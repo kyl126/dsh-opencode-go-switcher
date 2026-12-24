@@ -1487,15 +1487,27 @@ test('renderControl exposes the active summary, overflow menus, toast, and empty
   const { controller } = await openLoaded();
   const state = controller.getSnapshot();
   const tree = renderControl({ state, actions: createActions(), t: en, wide: false });
-  const summary = findAll(tree, (node) => node.props?.className === 'ogs-summary');
-  assert.equal(summary.length, 1);
-  assert.match(textOf(summary[0]), /Active: OPENCODE_GO_API_KEY/);
   assert.equal(
-    findAll(tree, (node) => node.props?.className === 'ogs-summary-stat').length,
-    3,
+    findAll(tree, (node) => node.props?.className === 'ogs-summary').length,
+    0,
+    'the expanded view shows the full list without the compact summary card',
   );
   assert.equal(
     findAll(tree, (node) => node.type === 'details' && node.props?.className === 'ogs-menu').length,
+    3,
+  );
+  const pages = findAll(tree, (node) => node.props?.className === 'ogs-page');
+  assert.equal(pages.length, 2, 'visible rows are grouped into pages of at most two');
+  assert.equal(findAll(pages[0], (node) => node.props?.role === 'listitem').length, 2);
+  assert.equal(findAll(pages[1], (node) => node.props?.role === 'listitem').length, 1);
+
+  const collapsedState = { ...state, collapsed: true };
+  const collapsedTree = renderControl({ state: collapsedState, actions: createActions(), t: en, wide: false });
+  const summary = findAll(collapsedTree, (node) => node.props?.className === 'ogs-summary');
+  assert.equal(summary.length, 1);
+  assert.match(textOf(summary[0]), /Active: OPENCODE_GO_API_KEY/);
+  assert.equal(
+    findAll(collapsedTree, (node) => node.props?.className === 'ogs-summary-stat').length,
     3,
   );
   controller.dispose();
@@ -1549,6 +1561,7 @@ test('the panel opens collapsed with only the active summary and expands on dema
   assert.equal(state.collapsed, false);
   tree = renderControl({ state, actions, t: en, wide: false });
   assert.ok(findAll(tree, (node) => node.props?.className === 'ogs-list').length === 1);
+  assert.equal(findAll(tree, (node) => node.props?.className === 'ogs-summary').length, 0);
   assert.ok(findAll(tree, (node) => node.props?.className === 'ogs-add').length === 1);
   const collapse = findAll(
     tree,
@@ -1753,7 +1766,7 @@ test('renderControl shows quotas, active selection, switch actions, and localize
   const text = textOf(tree);
 
   assert.match(text, /OpenCode Go keys/);
-  assert.match(text, /Active: OPENCODE_GO_API_KEY/);
+  assert.match(text, /Active/);
   assert.match(text, /99% left/);
   assert.match(text, /50% left/);
   assert.match(text, /100% left/);
@@ -1839,7 +1852,7 @@ test('renderControl shows quotas, active selection, switch actions, and localize
   });
   const zhText = textOf(zhTree);
   assert.match(zhText, /剩余 99%/);
-  assert.match(zhText, /当前生效：OPENCODE_GO_API_KEY/);
+  assert.match(zhText, /当前/);
   assert.match(zhText, /5 小时滚动.*剩余 99%.*重置时间：/);
   assert.match(zhText, /切换到此 Key/);
 
