@@ -1,9 +1,10 @@
 /**
  * Host half of the opencode-go-switcher bundle.
  *
- * Registers three same-origin, exact routes:
+ * Registers four same-origin, exact routes:
  * - GET  /opencode-go-usage      — sanitized usage per allowlisted credential.
  * - POST /opencode-go-key        — writes one key into a free allowlisted slot.
+ * - POST /opencode-go-key-delete — deletes one configured, non-active key.
  * - GET  /opencode-go-key-value  — the single explicit, user-authorized
  *   exception that returns a raw credential value (only after an explicit
  *   Show click on the matching row).
@@ -19,6 +20,7 @@ export const inject = ['webServer', 'credentials', 'connection']
 
 const ROUTE_PATH = '/opencode-go-usage'
 const KEY_SET_ROUTE = '/opencode-go-key'
+const KEY_DELETE_ROUTE = '/opencode-go-key-delete'
 const KEY_VALUE_ROUTE = '/opencode-go-key-value'
 const KEY_BODY_LIMIT_BYTES = 16 * 1024
 const KEY_VALUE_LIMIT_CHARS = 4096
@@ -75,6 +77,11 @@ export function apply(ctx, config = {}) {
         path: KEY_SET_ROUTE,
         handler: (req, res) => handleAddKey(ctx, req, res),
       })
+      const disposeDelete = ctx.webServer.register({
+        kind: 'exact',
+        path: KEY_DELETE_ROUTE,
+        handler: (req, res) => handleDeleteKey(ctx, req, res),
+      })
       const disposeValue = ctx.webServer.register({
         kind: 'exact',
         path: KEY_VALUE_ROUTE,
@@ -83,6 +90,7 @@ export function apply(ctx, config = {}) {
       return () => {
         if (typeof disposeUsage === 'function') disposeUsage()
         if (typeof disposeAdd === 'function') disposeAdd()
+        if (typeof disposeDelete === 'function') disposeDelete()
         if (typeof disposeValue === 'function') disposeValue()
       }
     },
@@ -209,6 +217,98 @@ async function handleAddKey(ctx, req, res) {
     sendJson(res, 200, { ok: true })
   } catch {
     sendJson(res, 500, { ok: false, errorCode: 'internal_error', error: 'Internal error' })
+  }
+}
+
+/**
+ * POST /opencode-go-key-delete — remove one allowlisted credential value.
+ * Re-checks the slot host-side, refuses the active key, and never echoes a
+ * value.
+ */
+async function handleDeleteKey(ctx, req, res) {
+  try {
+    if (rejectUntrusted(ctx, req, res)) return
+
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { ok: false, errorCode: 'method_not_allowed', error: 'Method not allowed' }, { Allow: 'POST' })
+      return
+    }
+
+    const url = new URL(req.url ?? '/', 'http://localhost')
+    if (url.pathname !== KEY_DELETE_ROUTE) {
+      sendJson(res, 404, { ok: false, errorCode: 'not_found', error: 'Not found' })
+      return
+    }
+
+    const body = await readJsonBody(req, KEY_BODY_LIMIT_BYTES)
+    if (body.tooLarge) {
+      sendJson(res, 413, { ok: false, errorCode: 'payload_too_large', error: 'Request body too large' })
+      return
+    }
+    if (!body.valid || !isRecord(body.payload)) {
+      sendJson(res, 400, { ok: false, errorCode: 'bad_request', error: 'Bad request' })
+      return
+    }
+
+    const ref = body.payload.ref
+    if (typeof ref !== 'string' || !CREDENTIAL_REFS.includes(ref)) {
+      sendJson(res, 400, { ok: false, errorCode: 'bad_request', error: 'Bad request' })
+      return
+    }
+
+    // Re-check the slot host-side so a stale client can never delete an
+    // unconfigured or non-writable slot.
+    let info = null
+    try {
+      info = await ctx.credentials.describe(ref)
+    } catch {
+      info = null
+    }
+    if (!isRecord(info)) {
+      sendJson(res, 500, { ok: false, errorCode: 'credential_error', error: 'Credential resolution failed' })
+      return
+    }
+    if (info.configured !== true) {
+      sendJson(res, 409, { ok: false, errorCode: 'not_configured', error: 'Key is not configured' })
+      return
+    }
+    if (info.writable !== true) {
+      sendJson(res, 409, { ok: false, errorCode: 'slot_unavailable', error: 'Slot is not writable' })
+      return
+    }
+    if (isActiveRef(ctx, ref)) {
+      sendJson(res, 409, { ok: false, errorCode: 'active_key', error: 'The active key cannot be deleted' })
+      return
+    }
+
+    try {
+      await ctx.credentials.unset(ref)
+    } catch {
+      sendJson(res, 500, { ok: false, errorCode: 'credential_rejected', error: 'The credentials service rejected the deletion' })
+      return
+    }
+
+    sendJson(res, 200, { ok: true })
+  } catch {
+    sendJson(res, 500, { ok: false, errorCode: 'internal_error', error: 'Internal error' })
+  }
+}
+
+/** True only when the configured llm-pi-ai provider still names this ref. */
+function isActiveRef(ctx, ref) {
+  try {
+    const settings = typeof ctx.get === 'function' ? ctx.get('settings') : undefined
+    if (!settings || typeof settings.describe !== 'function') return false
+    const rows = settings.describe()
+    if (!Array.isArray(rows)) return false
+    const namespace = rows.find((entry) => isRecord(entry) && entry.ns === 'llm-pi-ai')
+    const providers = namespace && isRecord(namespace.value) && isRecord(namespace.value.providers)
+      ? namespace.value.providers
+      : null
+    const provider = providers && isRecord(providers['opencode-go']) ? providers['opencode-go'] : null
+    return provider !== null && provider.apiKeyEnv === ref
+  } catch {
+    return false
   }
 }
 

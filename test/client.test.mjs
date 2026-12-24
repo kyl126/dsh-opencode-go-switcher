@@ -34,7 +34,7 @@ function loadClient() {
   };
   new Function('window', CLIENT_SOURCE)(window);
   assert.ok(definition);
-  assert.equal(definition.id, 'opencode-go-switcher');
+  assert.equal(definition.id, 'dsh-opencode-go-switcher');
   assert.equal(typeof definition.factory, 'function');
   return definition.factory((id) => {
     assert.equal(id, 'react');
@@ -60,6 +60,8 @@ const {
   createLabelStore,
   readAndClearInput,
   mapAddError,
+  mapDeleteError,
+  parseKeyValues,
   translate,
 } = api.__testing;
 
@@ -163,13 +165,18 @@ function createCredentials({ initial = {}, onSet = null } = {}) {
   };
 }
 
-function createKeyApi({ onSet = null, onResolve = null } = {}) {
-  const calls = { set: [], resolve: [] };
+function createKeyApi({ onSet = null, onResolve = null, onRemove = null } = {}) {
+  const calls = { set: [], resolve: [], remove: [] };
   return {
     calls,
     async set(ref, value) {
       calls.set.push({ ref, value });
       if (typeof onSet === 'function') return onSet(ref, value);
+      return { ok: true };
+    },
+    async remove(ref) {
+      calls.remove.push(ref);
+      if (typeof onRemove === 'function') return onRemove(ref);
       return { ok: true };
     },
     async resolve(ref) {
@@ -312,6 +319,9 @@ function createActions(calls = []) {
     submitAdd: record('submitAdd'),
     openAdd: record('openAdd'),
     cancelAdd: record('cancelAdd'),
+    beginDelete: record('beginDelete'),
+    cancelDelete: record('cancelDelete'),
+    confirmDelete: record('confirmDelete'),
     showKey: record('showKey'),
     copyKey: record('copyKey'),
     beginRename: record('beginRename'),
@@ -399,6 +409,9 @@ test('client bundle exports apply/inject and wires locale, credentials, labels, 
     if (path === '/opencode-go-key') {
       return { ok: true, status: 200, json: async () => ({ ok: true }) };
     }
+    if (path === '/opencode-go-key-delete') {
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
     if (path === '/opencode-go-key-value') {
       return { ok: true, status: 200, json: async () => ({ ok: true, value: 'sk-test-value-apply' }) };
     }
@@ -425,6 +438,9 @@ test('client bundle exports apply/inject and wires locale, credentials, labels, 
     assert.equal(typeof injected.controller.open, 'function');
     assert.equal(typeof injected.controller.choose, 'function');
     assert.equal(typeof injected.controller.addKey, 'function');
+    assert.equal(typeof injected.controller.beginDelete, 'function');
+    assert.equal(typeof injected.controller.cancelDelete, 'function');
+    assert.equal(typeof injected.controller.confirmDelete, 'function');
     assert.equal(typeof injected.controller.showKey, 'function');
     assert.equal(typeof injected.controller.copyKey, 'function');
     assert.equal(typeof injected.controller.saveLabel, 'function');
@@ -460,6 +476,20 @@ test('client bundle exports apply/inject and wires locale, credentials, labels, 
     assert.equal(valueCall.url, `/opencode-go-key-value?ref=${encodeURIComponent(REFS[3])}`);
     assert.equal(valueCall.init.method, 'GET');
     assert.equal(valueCall.init.credentials, 'same-origin');
+
+    // Deleting goes through the host delete route without mutating settings.
+    injected.controller.beginDelete(REFS[0]);
+    assert.equal(injected.controller.getSnapshot().confirmDeleteRef, REFS[0]);
+    await injected.controller.confirmDelete(REFS[0]);
+    await settle();
+    const deleteCall = fetchCalls.find((call) => call.url === '/opencode-go-key-delete');
+    assert.ok(deleteCall);
+    assert.equal(deleteCall.init.method, 'POST');
+    assert.equal(deleteCall.init.credentials, 'same-origin');
+    assert.equal(deleteCall.init.cache, 'no-store');
+    assert.deepEqual(JSON.parse(deleteCall.init.body), { ref: REFS[0] });
+    assert.equal(injected.controller.getSnapshot().deletedRef, REFS[0]);
+    assert.equal(settingsCalls.mutate, 0, 'deleting a key must not mutate settings');
     injected.controller.close();
     assert.equal(injected.controller.getSnapshot().revealed, null);
 
@@ -580,6 +610,14 @@ test('labels, transient input, and credential helpers stay non-secret and safe',
   assert.equal(mapAddError({ ok: false, error: { code: 'slot_unavailable', message: 'SECRET' } }), 'addSlotTaken');
   assert.equal(mapAddError({}), 'addFailed');
   assert.equal(mapAddError(null), 'addFailed');
+
+  assert.equal(mapDeleteError({ ok: false, error: { code: 'active_key', message: 'SECRET' } }), 'deleteActive');
+  assert.equal(mapDeleteError({ ok: false, error: { code: 'not_configured', message: 'SECRET' } }), 'deleteNotConfigured');
+  assert.equal(mapDeleteError({ ok: false, error: { code: 'slot_unavailable', message: 'SECRET' } }), 'deleteUnavailable');
+  assert.equal(mapDeleteError({ ok: false, error: { code: 'credential_rejected', message: 'SECRET' } }), 'deleteRejected');
+  assert.equal(mapDeleteError({ ok: false, error: { code: 'credential_error', message: 'SECRET' } }), 'deleteFailed');
+  assert.equal(mapDeleteError({}), 'deleteFailed');
+  assert.equal(mapDeleteError(null), 'deleteFailed');
 });
 
 test('adds a key into the first free writable slot without touching settings or active state', async () => {
@@ -756,6 +794,274 @@ test('add key maps unavailable and rejected writes to fixed safe messages', asyn
   }
 });
 
+test('adds multiple keys in one submit into successive free slots and refreshes quotas once', async () => {
+  const credentials = createCredentials({
+    initial: configuredBase({
+      [REFS[3]]: { configured: false, writable: true },
+      [REFS[4]]: { configured: false, writable: true },
+      [REFS[5]]: { configured: false, writable: false },
+    }),
+  });
+  const keyApi = createKeyApi();
+  const responderCalls = [];
+  const { controller, settings } = await openLoaded({
+    credentials,
+    keyApi,
+    responder: async (url) => {
+      responderCalls.push(url);
+      const refs = fullRefs();
+      refs[REFS[3]] = okEntry(1, 2, 3);
+      refs[REFS[4]] = okEntry(4, 5, 6);
+      return okResponse(refs);
+    },
+  });
+  assert.equal(parseKeyValues(' a \n b , c ').join('|'), 'a|b|c');
+  assert.deepEqual(parseKeyValues('  '), []);
+
+  controller.openAdd();
+  await controller.addKey('  sk-test-multi-a \n sk-test-multi-b ');
+  const state = controller.getSnapshot();
+  assert.deepEqual(credentials.calls.describe, [REFS]);
+  assert.deepEqual(keyApi.calls.set, [
+    { ref: REFS[3], value: 'sk-test-multi-a' },
+    { ref: REFS[4], value: 'sk-test-multi-b' },
+  ]);
+  assert.deepEqual(state.addedRefs, [REFS[3], REFS[4]]);
+  assert.equal(state.addedRef, REFS[3]);
+  assert.equal(state.addError, null);
+  assert.equal(state.addOpen, false);
+  assert.equal(state.adding, false);
+  assert.equal(state.settings.activeRef, REFS[0]);
+  assert.equal(settings.calls.mutate.length, 0);
+  assert.deepEqual(responderCalls, ['/opencode-go-usage', '/opencode-go-usage?refresh=1']);
+  const rendered = renderControl({
+    state,
+    actions: createActions(),
+    t: (key, params) => translate(key, params, 'en'),
+    wide: false,
+  });
+  assert.match(textOf(rendered), /Keys added: OPENCODE_GO_API_KEY_4, OPENCODE_GO_API_KEY_5\./);
+  assert.equal(JSON.stringify(state).includes('sk-test-multi-a'), false);
+  controller.dispose();
+});
+
+test('multi-key add refuses when there are not enough free slots or too many values', async () => {
+  const credentials = createCredentials({
+    initial: configuredBase({
+      [REFS[3]]: { configured: false, writable: true },
+      [REFS[4]]: { configured: true, writable: true },
+      [REFS[5]]: { configured: false, writable: false },
+    }),
+  });
+  const keyApi = createKeyApi();
+  const { controller, calls } = await openLoaded({ credentials, keyApi });
+  const before = calls.length;
+  await controller.addKey('sk-test-too-1\nsk-test-too-2');
+  let state = controller.getSnapshot();
+  assert.equal(state.addError, 'addNotEnoughSlots');
+  assert.deepEqual(state.addedRefs, []);
+  assert.equal(state.addedRef, null);
+  assert.equal(keyApi.calls.set.length, 0);
+  assert.equal(calls.length, before);
+
+  const beforeTooMany = calls.length;
+  await controller.addKey(Array.from({ length: 7 }, (_, index) => `sk-test-many-${index}`).join('\n'));
+  state = controller.getSnapshot();
+  assert.equal(state.addError, 'addTooMany');
+  assert.equal(keyApi.calls.set.length, 0);
+  assert.equal(calls.length, beforeTooMany);
+  assert.equal(JSON.stringify(state).includes('sk-test-too-1'), false);
+  controller.dispose();
+});
+
+test('multi-key add stops at a failed write and reports the refs that were added', async () => {
+  const credentials = createCredentials({
+    initial: configuredBase({
+      [REFS[3]]: { configured: false, writable: true },
+      [REFS[4]]: { configured: false, writable: true },
+      [REFS[5]]: { configured: false, writable: true },
+    }),
+  });
+  const keyApi = createKeyApi({
+    onSet: (ref) => ref === REFS[4]
+      ? { ok: false, error: { code: 'credential/rejected', message: 'SECRET-REJECTED' } }
+      : { ok: true },
+  });
+  const { controller, settings } = await openLoaded({ credentials, keyApi });
+  await controller.addKey('sk-test-partial-a\nsk-test-partial-b\nsk-test-partial-c');
+  const state = controller.getSnapshot();
+  assert.deepEqual(keyApi.calls.set.map((call) => call.ref), [REFS[3], REFS[4]]);
+  assert.deepEqual(state.addedRefs, [REFS[3]]);
+  assert.equal(state.addedRef, REFS[3]);
+  assert.equal(state.addError, 'addRejected');
+  assert.equal(state.addOpen, false);
+  assert.equal(settings.calls.mutate.length, 0);
+  const rendered = textOf(renderControl({
+    state,
+    actions: createActions(),
+    t: (key, params) => translate(key, params, 'en'),
+    wide: false,
+  }));
+  assert.match(rendered, /Key added to OPENCODE_GO_API_KEY_4\./);
+  assert.match(rendered, /The credentials service rejected the key\./);
+  assert.equal(JSON.stringify(state).includes('SECRET-REJECTED'), false);
+  assert.equal(JSON.stringify(state).includes('sk-test-partial-a'), false);
+  controller.dispose();
+});
+
+test('deletes a non-active key, clears its label, and refreshes quotas without touching settings', async () => {
+  const keyApi = createKeyApi();
+  const labels = createLabelSpy({ [REFS[0]]: 'Main', [REFS[1]]: 'Backup' });
+  const { controller, settings } = await openLoaded({
+    keyApi,
+    labels,
+    responder: async (url) => {
+      const refs = fullRefs();
+      if (String(url).includes('refresh=1')) refs[REFS[1]] = { configured: false };
+      return okResponse(refs);
+    },
+  });
+  controller.beginDelete(REFS[1]);
+  let state = controller.getSnapshot();
+  assert.equal(state.confirmDeleteRef, REFS[1]);
+  assert.equal(state.deleteError, null);
+  controller.cancelDelete();
+  assert.equal(controller.getSnapshot().confirmDeleteRef, null);
+
+  controller.beginDelete(REFS[1]);
+  await controller.confirmDelete(REFS[1]);
+  await settle();
+  state = controller.getSnapshot();
+  assert.deepEqual(keyApi.calls.remove, [REFS[1]]);
+  assert.equal(state.deletedRef, REFS[1]);
+  assert.equal(state.deleteError, null);
+  assert.equal(state.confirmDeleteRef, null);
+  assert.equal(state.deletingRef, null);
+  assert.equal(state.refs[REFS[1]].configured, false);
+  assert.equal(state.labels[REFS[1]], undefined);
+  assert.equal(state.labels[REFS[0]], 'Main');
+  assert.deepEqual(labels.saves, [{ [REFS[0]]: 'Main' }]);
+  assert.equal(settings.calls.mutate.length, 0);
+  assert.equal(state.settings.activeRef, REFS[0]);
+  const rendered = textOf(renderControl({
+    state,
+    actions: createActions(),
+    t: (key, params) => translate(key, params, 'en'),
+    wide: false,
+  }));
+  assert.match(rendered, /Key deleted from OPENCODE_GO_API_KEY_2\./);
+  assert.match(rendered, /Not configured/);
+  controller.dispose();
+});
+
+test('delete refuses the active key locally and maps failed deletions to safe messages', async () => {
+  const keyApi = createKeyApi();
+  const active = await openLoaded({ settings: createSettings({ activeRef: REFS[0] }), keyApi });
+  active.controller.beginDelete(REFS[0]);
+  let state = active.controller.getSnapshot();
+  assert.equal(state.confirmDeleteRef, null);
+  assert.deepEqual(state.deleteError, { ref: REFS[0], key: 'deleteActive' });
+  assert.equal(keyApi.calls.remove.length, 0);
+  let rendered = renderControl({
+    state,
+    actions: createActions(),
+    t: (key, params) => translate(key, params, 'en'),
+    wide: false,
+  });
+  assert.match(textOf(rendered), /The active key cannot be deleted\. Switch to another key first\./);
+  active.controller.dispose();
+
+  const fixtures = [
+    { key: 'deleteActive', onRemove: () => ({ ok: false, error: { code: 'active_key', message: 'SECRET' } }) },
+    { key: 'deleteNotConfigured', onRemove: () => ({ ok: false, error: { code: 'not_configured', message: 'SECRET' } }) },
+    { key: 'deleteUnavailable', onRemove: () => ({ ok: false, error: { code: 'slot_unavailable', message: 'SECRET' } }) },
+    { key: 'deleteRejected', onRemove: () => ({ ok: false, error: { code: 'credential_rejected', message: 'SECRET' } }) },
+    { key: 'deleteFailed', onRemove: () => ({ ok: false, error: { code: 'credential_error', message: 'SECRET' } }) },
+    { key: 'deleteFailed', onRemove: () => { throw new Error('SECRET-THROWN'); } },
+  ];
+  for (const fixture of fixtures) {
+    const keyApiForTest = createKeyApi({ onRemove: fixture.onRemove });
+    const opened = await openLoaded({ settings: createSettings({ activeRef: REFS[0] }), keyApi: keyApiForTest });
+    const before = opened.calls.length;
+    opened.controller.beginDelete(REFS[1]);
+    await opened.controller.confirmDelete(REFS[1]);
+    state = opened.controller.getSnapshot();
+    assert.deepEqual(state.deleteError, { ref: REFS[1], key: fixture.key });
+    assert.equal(state.deletedRef, null);
+    assert.equal(state.deletingRef, null);
+    assert.equal(state.confirmDeleteRef, null);
+    assert.deepEqual(keyApiForTest.calls.remove, [REFS[1]]);
+    assert.equal(opened.calls.length, before, 'a failed delete must not refresh quotas');
+    assert.equal(opened.settings.calls.mutate.length, 0);
+    const serialized = JSON.stringify(state) + textOf(renderControl({
+      state,
+      actions: createActions(),
+      t: (key, params) => translate(key, params, 'en'),
+      wide: false,
+    }));
+    assert.equal(serialized.includes('SECRET'), false);
+    opened.controller.dispose();
+  }
+
+  const unconfigured = await openLoaded({ settings: createSettings({ activeRef: REFS[0] }) });
+  unconfigured.controller.beginDelete(REFS[3]);
+  await unconfigured.controller.confirmDelete(REFS[3]);
+  state = unconfigured.controller.getSnapshot();
+  assert.deepEqual(state.deleteError, { ref: REFS[3], key: 'deleteNotConfigured' });
+  assert.equal(unconfigured.keyApi.calls.remove.length, 0);
+  unconfigured.controller.dispose();
+});
+
+test('renderControl shows delete controls only for configured keys and asks for confirmation', async () => {
+  const { controller } = await openLoaded({ settings: createSettings({ activeRef: REFS[0] }) });
+  const state = controller.getSnapshot();
+  const calls = [];
+  const actions = createActions(calls);
+  const t = (key, params) => translate(key, params, 'en');
+  const tree = renderControl({ state, actions, t, wide: false });
+  const deleteButtons = findAll(tree, (node) => node.type === 'button' && textOf(node) === 'Delete');
+  assert.equal(deleteButtons.length, 3);
+  const activeDelete = deleteButtons.find((node) => node.props?.['aria-label'] === 'The active key cannot be deleted. Switch to another key first.');
+  assert.ok(activeDelete);
+  assert.equal(activeDelete.props.disabled, true);
+  const backupDelete = deleteButtons.find((node) => node.props?.['aria-label'] === 'Delete OPENCODE_GO_API_KEY_2');
+  assert.ok(backupDelete);
+  assert.equal(backupDelete.props.disabled, false);
+  backupDelete.props.onClick();
+  assert.deepEqual(calls.pop(), ['beginDelete', REFS[1]]);
+
+  const confirmingState = { ...state, confirmDeleteRef: REFS[1] };
+  const confirmTree = renderControl({ state: confirmingState, actions, t, wide: false });
+  const confirmGroup = findAll(confirmTree, (node) => node.props?.className === 'ogs-confirm')[0];
+  assert.ok(confirmGroup);
+  const confirmButtons = findAll(confirmGroup, (node) => node.type === 'button');
+  assert.deepEqual(confirmButtons.map((button) => textOf(button)), ['Confirm delete', 'Cancel']);
+  confirmButtons[0].props.onClick();
+  assert.deepEqual(calls.pop(), ['confirmDelete', REFS[1]]);
+  confirmButtons[1].props.onClick();
+  assert.deepEqual(calls.pop(), ['cancelDelete']);
+
+  const deletingState = { ...state, confirmDeleteRef: REFS[1], deletingRef: REFS[1] };
+  const deletingTree = renderControl({ state: deletingState, actions, t, wide: false });
+  const deletingConfirm = findAll(deletingTree, (node) => node.props?.className === 'ogs-confirm')[0];
+  const deletingButtons = findAll(deletingConfirm, (node) => node.type === 'button');
+  assert.equal(deletingButtons.every((button) => button.props.disabled === true), true);
+  assert.equal(deletingButtons.some((button) => textOf(button) === 'Deleting…'), true);
+  assert.ok(findAll(deletingTree, (node) => node.type === 'button' && textOf(node) === 'Deleting…').length >= 1);
+
+  const unconfiguredState = {
+    ...state,
+    refs: { ...state.refs, [REFS[1]]: { configured: false, ok: false, errorKey: null, usage: null, fetchedAt: null } },
+  };
+  const unconfiguredTree = renderControl({ state: unconfiguredState, actions, t, wide: false });
+  assert.equal(
+    findAll(unconfiguredTree, (node) => node.type === 'button' && node.props?.['aria-label'] === 'Delete OPENCODE_GO_API_KEY_2').length,
+    0,
+  );
+  assert.match(textOf(unconfiguredTree), /Not configured/);
+  controller.dispose();
+});
+
 test('renderControl keeps the add form uncontrolled, clears it synchronously, and disables Add when full', async () => {
   const { controller } = await openLoaded({
     settings: createSettings({ writable: false }),
@@ -774,19 +1080,20 @@ test('renderControl keeps the add form uncontrolled, clears it synchronously, an
   });
   const form = findAll(tree, (node) => node.type === 'form' && node.props?.className === 'ogs-add-form')[0];
   assert.ok(form);
-  const password = findAll(form, (node) => node.type === 'input')[0];
-  assert.equal(password.props.type, 'password');
-  assert.equal(password.props.autoComplete, 'off');
-  assert.equal(password.props.autoFocus, true);
-  assert.equal(password.props.name, 'ogsKey');
-  assert.equal(password.props.ref, addInputRef);
+  const secretInput = findAll(form, (node) => node.type === 'textarea')[0];
+  assert.ok(secretInput);
+  assert.equal(secretInput.props.autoComplete, 'off');
+  assert.equal(secretInput.props.autoFocus, true);
+  assert.equal(secretInput.props.name, 'ogsKey');
+  assert.equal(secretInput.props.ref, addInputRef);
+  assert.match(secretInput.props.className, /ogs-secret/);
   const formLabel = findAll(form, (node) => node.type === 'label')[0];
   assert.equal(formLabel.props.htmlFor, 'ogs-add-key');
 
   form.props.onSubmit({ preventDefault() {} });
   assert.equal(addInputRef.current.value, '');
   assert.deepEqual(calls.pop(), ['submitAdd', 'sk-test-render-input']);
-  assert.equal(findAll(tree, (node) => node.type === 'input' && node.props?.id === 'ogs-add-key').length, 1);
+  assert.equal(findAll(tree, (node) => node.type === 'textarea' && node.props?.id === 'ogs-add-key').length, 1);
 
   const submitCalls = [];
   const cancelCalls = [];

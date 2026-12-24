@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: 'opencode-go-switcher',
+  id: 'dsh-opencode-go-switcher',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
@@ -20,6 +20,7 @@ window.__ModuleLoader__.load({
     const WINDOWS = ['rolling', 'weekly', 'monthly'];
     const USAGE_ROUTE = '/opencode-go-usage';
     const KEY_SET_ROUTE = '/opencode-go-key';
+    const KEY_DELETE_ROUTE = '/opencode-go-key-delete';
     const KEY_VALUE_ROUTE = '/opencode-go-key-value';
     const MASKED_KEY_VALUE = '••••••••••••';
     const POLL_INTERVAL_MS = 30_000;
@@ -70,18 +71,21 @@ window.__ModuleLoader__.load({
         settingsConflict: 'Settings changed elsewhere. Refreshed; try again.',
         switched: 'Active key updated.',
         addKey: 'Add key',
-        addKeyLabel: 'New API key',
-        addKeyPlaceholder: 'Paste the API key',
+        addKeyLabel: 'New API key(s)',
+        addKeyPlaceholder: 'Paste one or more API keys (one per line)',
         addKeySubmit: 'Add',
         addKeyCancel: 'Cancel',
         addingKey: 'Adding…',
         addedKey: 'Key added to {ref}.',
+        addedKeys: 'Keys added: {refs}.',
         allSlotsFilled: 'All six key slots are configured.',
         addEmpty: 'Enter an API key.',
         addNoSlot: 'All six key slots are configured.',
         addUnavailable: 'Could not check the key slots.',
         addRejected: 'The credentials service rejected the key.',
         addFailed: 'Could not add the key.',
+        addTooMany: 'At most six keys can be added at once.',
+        addNotEnoughSlots: 'Not enough free key slots for all entered keys.',
         rename: 'Rename',
         renameAria: 'Rename {ref}',
         renameLabel: 'Display name for {ref}',
@@ -100,6 +104,18 @@ window.__ModuleLoader__.load({
         revealFailed: 'Could not read the key value.',
         copyFailed: 'Could not copy to the clipboard.',
         addSlotTaken: 'That slot was taken by another change. Try again.',
+        deleteKey: 'Delete',
+        deleteKeyAria: 'Delete {ref}',
+        deleteConfirmPrompt: 'Delete this key?',
+        deleteConfirm: 'Confirm delete',
+        deleteCancel: 'Cancel',
+        deletingKey: 'Deleting…',
+        deletedKey: 'Key deleted from {ref}.',
+        deleteFailed: 'Could not delete the key.',
+        deleteActive: 'The active key cannot be deleted. Switch to another key first.',
+        deleteNotConfigured: 'This key slot is not configured.',
+        deleteUnavailable: 'This key slot is not writable.',
+        deleteRejected: 'The credentials service rejected the deletion.',
       },
       zh: {
         button: 'OpenCode Go',
@@ -144,18 +160,21 @@ window.__ModuleLoader__.load({
         settingsConflict: '设置在别处发生了变化，已重新读取，请重试。',
         switched: 'Key 已切换。',
         addKey: '添加 Key',
-        addKeyLabel: '新的 API Key',
-        addKeyPlaceholder: '粘贴 API Key',
+        addKeyLabel: '新的 API Key（可多个）',
+        addKeyPlaceholder: '粘贴 API Key，每行一个（最多 6 个）',
         addKeySubmit: '添加',
         addKeyCancel: '取消',
         addingKey: '添加中…',
         addedKey: '已添加 Key：{ref}。',
+        addedKeys: '已添加 Key：{refs}。',
         allSlotsFilled: '六个 Key 槽位均已配置。',
         addEmpty: '请输入 API Key。',
         addNoSlot: '六个 Key 槽位均已配置。',
         addUnavailable: '无法检查 Key 槽位。',
         addRejected: '凭据服务拒绝了该 Key。',
         addFailed: '添加 Key 失败。',
+        addTooMany: '一次最多添加 6 个 Key。',
+        addNotEnoughSlots: '空闲 Key 槽位不足，无法添加全部 Key。',
         rename: '重命名',
         renameAria: '重命名 {ref}',
         renameLabel: '{ref} 的显示名称',
@@ -174,6 +193,18 @@ window.__ModuleLoader__.load({
         revealFailed: '无法读取 Key 值。',
         copyFailed: '无法复制到剪贴板。',
         addSlotTaken: '该槽位刚被其他更改占用，请重试。',
+        deleteKey: '删除',
+        deleteKeyAria: '删除 {ref}',
+        deleteConfirmPrompt: '确认删除该 Key？',
+        deleteConfirm: '确认删除',
+        deleteCancel: '取消',
+        deletingKey: '删除中…',
+        deletedKey: '已删除 Key：{ref}。',
+        deleteFailed: '删除 Key 失败。',
+        deleteActive: '当前生效的 Key 不能删除，请先切换到其他 Key。',
+        deleteNotConfigured: '该 Key 槽位未配置。',
+        deleteUnavailable: '该 Key 槽位不可写。',
+        deleteRejected: '凭据服务拒绝了删除请求。',
       },
     };
 
@@ -209,8 +240,11 @@ window.__ModuleLoader__.load({
 .ogs-ref{min-width:0;overflow-wrap:anywhere;color:var(--dsw-alias-label-primary,inherit);font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Consolas,monospace);font-size:11px}
 .ogs-ref.ogs-ref-secondary{color:var(--dsw-alias-label-tertiary,inherit);font-size:10px}
 .ogs-rename-form,.ogs-add-form{display:flex;flex-direction:column;gap:6px;margin-top:6px}
+.ogs-confirm{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:6px}
+.ogs-danger{color:var(--dsw-alias-state-error-primary,#e05252)}
 .ogs-add{margin-top:10px;padding-top:8px;border-top:1px solid var(--dsw-alias-border-l1,rgba(127,127,127,.2))}
 .ogs-input{box-sizing:border-box;width:100%;min-height:26px;padding:3px 6px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));border-radius:var(--dsw-radius-sm,6px);background:var(--dsw-alias-bg-layer-1,rgba(127,127,127,.05));color:var(--dsw-alias-label-primary,inherit);font:inherit;font-size:12px}
+.ogs-secret{-webkit-text-security:disc;resize:vertical;min-height:44px;font-family:var(--ds-font-family-code,ui-monospace,SFMono-Regular,Consolas,monospace)}
 .ogs-form-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .ogs-add-btn{flex:none;min-height:24px;padding:0 8px;border:1px solid var(--dsw-alias-border-l2,rgba(127,127,127,.3));border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-secondary,inherit);font:inherit;font-size:11px;cursor:pointer}
 .ogs-add-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.12));color:var(--dsw-alias-label-primary,inherit)}
@@ -384,6 +418,29 @@ window.__ModuleLoader__.load({
         return 'addUnavailable';
       }
       return code.length > 0 ? 'addRejected' : 'addFailed';
+    }
+
+    /** Map a failed credentials deletion to a fixed, non-sensitive message key. */
+    function mapDeleteError(response) {
+      const code = isRecord(response)
+        && isRecord(response.error)
+        && typeof response.error.code === 'string'
+        ? response.error.code
+        : '';
+      if (code === 'active_key') return 'deleteActive';
+      if (code === 'not_configured') return 'deleteNotConfigured';
+      if (code === 'slot_unavailable') return 'deleteUnavailable';
+      if (code === 'credential_rejected') return 'deleteRejected';
+      return 'deleteFailed';
+    }
+
+    /** Split an add-key input into one or more trimmed, non-empty key values. */
+    function parseKeyValues(rawValue) {
+      if (typeof rawValue !== 'string') return [];
+      return rawValue
+        .split(/[\s,]+/)
+        .map((value) => value.trim())
+        .filter((value) => value.length > 0);
     }
 
     function allSlotsConfigured(state) {
@@ -650,6 +707,11 @@ window.__ModuleLoader__.load({
         adding: false,
         addError: null,
         addedRef: null,
+        addedRefs: [],
+        confirmDeleteRef: null,
+        deletingRef: null,
+        deleteError: null,
+        deletedRef: null,
         renamingRef: null,
         revealed: null,
         revealingRef: null,
@@ -869,6 +931,10 @@ window.__ModuleLoader__.load({
           addOpen: false,
           addError: null,
           addedRef: null,
+          addedRefs: [],
+          confirmDeleteRef: null,
+          deleteError: null,
+          deletedRef: null,
           renamingRef: null,
           revealed: null,
           revealingRef: null,
@@ -890,6 +956,10 @@ window.__ModuleLoader__.load({
           addOpen: false,
           addError: null,
           addedRef: null,
+          addedRefs: [],
+          confirmDeleteRef: null,
+          deleteError: null,
+          deletedRef: null,
           renamingRef: null,
           revealed: null,
           revealingRef: null,
@@ -924,6 +994,9 @@ window.__ModuleLoader__.load({
           switchingRef: ref,
           switchError: null,
           notice: null,
+          confirmDeleteRef: null,
+          deleteError: null,
+          deletedRef: null,
           revealed: null,
           revealingRef: null,
           revealError: null,
@@ -1021,7 +1094,13 @@ window.__ModuleLoader__.load({
 
       function beginRename(ref) {
         if (disposed || !KEY_REFS.includes(ref)) return;
-        patch({ renamingRef: ref, addOpen: false, addError: null });
+        patch({
+          renamingRef: ref,
+          addOpen: false,
+          addError: null,
+          confirmDeleteRef: null,
+          deleteError: null,
+        });
       }
 
       function cancelRename() {
@@ -1058,7 +1137,16 @@ window.__ModuleLoader__.load({
 
       function openAdd() {
         if (disposed || !state.open) return;
-        patch({ addOpen: true, addError: null, addedRef: null, renamingRef: null });
+        patch({
+          addOpen: true,
+          addError: null,
+          addedRef: null,
+          addedRefs: [],
+          confirmDeleteRef: null,
+          deleteError: null,
+          deletedRef: null,
+          renamingRef: null,
+        });
       }
 
       function cancelAdd() {
@@ -1083,7 +1171,13 @@ window.__ModuleLoader__.load({
           return;
         }
         if (state.revealingRef !== null) return;
-        patch({ revealed: null, revealingRef: ref, revealError: null });
+        patch({
+          revealed: null,
+          revealingRef: ref,
+          revealError: null,
+          confirmDeleteRef: null,
+          deleteError: null,
+        });
         let response = null;
         if (keyApi !== null) {
           try {
@@ -1125,12 +1219,25 @@ window.__ModuleLoader__.load({
 
       async function addKey(rawValue) {
         if (disposed || state.adding) return;
-        const value = typeof rawValue === 'string' ? rawValue.trim() : '';
-        if (value.length === 0) {
-          patch({ addOpen: false, addError: 'addEmpty', addedRef: null });
+        const values = parseKeyValues(rawValue);
+        if (values.length === 0) {
+          patch({ addOpen: false, addError: 'addEmpty', addedRef: null, addedRefs: [] });
           return;
         }
-        patch({ adding: true, addError: null, addedRef: null });
+        if (values.length > KEY_REFS.length) {
+          patch({ addOpen: false, addError: 'addTooMany', addedRef: null, addedRefs: [] });
+          return;
+        }
+        patch({
+          adding: true,
+          addError: null,
+          addedRef: null,
+          addedRefs: [],
+          confirmDeleteRef: null,
+          deleteError: null,
+          deletedRef: null,
+        });
+        const added = [];
         try {
           let described = null;
           if (credentials && typeof credentials.describe === 'function') {
@@ -1143,39 +1250,139 @@ window.__ModuleLoader__.load({
           if (disposed) return;
           const slots = parseCredentialDescribe(described);
           if (slots === null) {
-            patch({ addOpen: false, addError: 'addUnavailable', addedRef: null });
+            patch({ addOpen: false, addError: 'addUnavailable', addedRef: null, addedRefs: [] });
             return;
           }
-          const ref = KEY_REFS.find((candidate) => isRecord(slots[candidate])
+          const freeRefs = KEY_REFS.filter((candidate) => isRecord(slots[candidate])
             && slots[candidate].configured === false
             && slots[candidate].writable === true);
-          if (!ref) {
-            patch({ addOpen: false, addError: 'addNoSlot', addedRef: null });
+          if (freeRefs.length === 0) {
+            patch({ addOpen: false, addError: 'addNoSlot', addedRef: null, addedRefs: [] });
+            return;
+          }
+          if (freeRefs.length < values.length) {
+            patch({ addOpen: false, addError: 'addNotEnoughSlots', addedRef: null, addedRefs: [] });
             return;
           }
 
-          let response = null;
-          if (keyApi !== null) {
-            try {
-              response = await keyApi.set(ref, value);
-            } catch {
-              response = null;
+          let failure = null;
+          for (let index = 0; index < values.length; index += 1) {
+            const ref = freeRefs[index];
+            let response = null;
+            if (keyApi !== null) {
+              try {
+                response = await keyApi.set(ref, values[index]);
+              } catch {
+                response = null;
+              }
             }
-          }
-          if (disposed) return;
-          if (!isRecord(response) || response.ok !== true) {
-            patch({ addOpen: false, addError: mapAddError(response), addedRef: null });
-            return;
+            if (disposed) return;
+            if (!isRecord(response) || response.ok !== true) {
+              failure = mapAddError(response);
+              break;
+            }
+            added.push(ref);
           }
 
-          // Record only the ref; the raw value is never stored, persisted or
-          // logged. Adding a credential must not change the active key.
-          patch({ addOpen: false, addError: null, addedRef: ref });
+          // Record only refs; the raw values are never stored, persisted or
+          // logged. Adding credentials must not change the active key.
+          patch({
+            addOpen: false,
+            addError: failure,
+            addedRef: added.length > 0 ? added[0] : null,
+            addedRefs: added.slice(),
+          });
+          if (added.length > 0) await loadQuotas({ force: true, quiet: false });
+        } catch {
+          if (!disposed) {
+            patch({
+              addOpen: false,
+              addError: 'addFailed',
+              addedRef: added.length > 0 ? added[0] : null,
+              addedRefs: added.slice(),
+            });
+          }
+        } finally {
+          values.fill('');
+          if (!disposed) patch({ adding: false });
+        }
+      }
+
+      function beginDelete(ref) {
+        if (disposed || !state.open || !KEY_REFS.includes(ref)) return;
+        if (state.settings.status === 'ready' && state.settings.activeRef === ref) {
+          patch({ confirmDeleteRef: null, deleteError: { ref, key: 'deleteActive' } });
+          return;
+        }
+        patch({
+          confirmDeleteRef: ref,
+          deleteError: null,
+          deletedRef: null,
+          renamingRef: null,
+          addOpen: false,
+          addError: null,
+          addedRef: null,
+          addedRefs: [],
+          revealed: null,
+          revealingRef: null,
+          revealError: null,
+          switchError: null,
+          notice: null,
+        });
+      }
+
+      function cancelDelete() {
+        if (disposed) return;
+        patch({ confirmDeleteRef: null, deleteError: null });
+      }
+
+      async function confirmDelete(ref) {
+        if (disposed || !KEY_REFS.includes(ref) || state.deletingRef !== null) return;
+        if (state.settings.status === 'ready' && state.settings.activeRef === ref) {
+          patch({ confirmDeleteRef: null, deleteError: { ref, key: 'deleteActive' } });
+          return;
+        }
+        const entry = isRecord(state.refs) ? state.refs[ref] : null;
+        if (!isRecord(entry) || entry.configured === false) {
+          patch({ confirmDeleteRef: null, deleteError: { ref, key: 'deleteNotConfigured' } });
+          return;
+        }
+        patch({ deletingRef: ref, confirmDeleteRef: null, deleteError: null, deletedRef: null });
+        let response = null;
+        if (keyApi !== null && typeof keyApi.remove === 'function') {
+          try {
+            response = await keyApi.remove(ref);
+          } catch {
+            response = null;
+          }
+        }
+        if (disposed) return;
+        try {
+          if (!isRecord(response) || response.ok !== true) {
+            patch({ deleteError: { ref, key: mapDeleteError(response) } });
+            return;
+          }
+          const labels = { ...state.labels };
+          const hadLabel = Object.prototype.hasOwnProperty.call(labels, ref);
+          if (hadLabel) delete labels[ref];
+          const refs = isRecord(state.refs)
+            ? { ...state.refs, [ref]: { configured: false } }
+            : state.refs;
+          patch({
+            deleteError: null,
+            deletedRef: ref,
+            revealed: null,
+            revealingRef: null,
+            revealError: null,
+            refs,
+            ...(hadLabel ? { labels } : {}),
+          });
+          if (hadLabel) persistLabels(labels);
           await loadQuotas({ force: true, quiet: false });
         } catch {
-          if (!disposed) patch({ addOpen: false, addError: 'addFailed', addedRef: null });
+          if (!disposed) patch({ deletedRef: null, deleteError: { ref, key: 'deleteFailed' } });
         } finally {
-          if (!disposed) patch({ adding: false });
+          if (!disposed) patch({ deletingRef: null });
         }
       }
 
@@ -1206,6 +1413,9 @@ window.__ModuleLoader__.load({
         addKey,
         openAdd,
         cancelAdd,
+        beginDelete,
+        cancelDelete,
+        confirmDelete,
         showKey,
         hideKey,
         copyKey,
@@ -1302,6 +1512,11 @@ window.__ModuleLoader__.load({
       const revealing = state.revealingRef === ref;
       const revealError = isRecord(state.revealError) && state.revealError.ref === ref
         ? state.revealError
+        : null;
+      const confirmingDelete = state.confirmDeleteRef === ref;
+      const deleting = state.deletingRef === ref;
+      const deleteError = isRecord(state.deleteError) && state.deleteError.ref === ref
+        ? state.deleteError
         : null;
 
       let body;
@@ -1418,6 +1633,28 @@ window.__ModuleLoader__.load({
         ? h('div', { className: 'ogs-error' }, t(revealError.key === 'copyFailed' ? 'copyFailed' : 'revealFailed'))
         : null;
 
+      const deleteConfirmNode = confirmingDelete
+        ? h('div', { className: 'ogs-confirm' },
+            h('span', { className: 'ogs-note' }, t('deleteConfirmPrompt')),
+            h('button', {
+              type: 'button',
+              className: 'ogs-add-btn ogs-danger',
+              disabled: state.deletingRef !== null,
+              onClick: () => actions.confirmDelete(ref),
+            }, deleting ? t('deletingKey') : t('deleteConfirm')),
+            h('button', {
+              type: 'button',
+              className: 'ogs-add-btn',
+              disabled: state.deletingRef !== null,
+              onClick: () => actions.cancelDelete(),
+            }, t('deleteCancel')),
+          )
+        : null;
+
+      const deleteErrorNode = deleteError !== null
+        ? h('div', { className: 'ogs-error', role: 'alert' }, t(deleteError.key || 'deleteFailed'))
+        : null;
+
       return h('div', { className: rowClass, role: 'listitem', key: ref },
         h('div', { className: 'ogs-row-head' },
           h('div', { className: 'ogs-row-title' },
@@ -1445,6 +1682,16 @@ window.__ModuleLoader__.load({
                 },
               }, t('renameReset'))
               : null,
+            rowConfigured && !editing
+              ? h('button', {
+                type: 'button',
+                className: 'ogs-text-btn ogs-danger',
+                disabled: active || state.deletingRef !== null || confirmingDelete,
+                title: active ? t('deleteActive') : undefined,
+                'aria-label': active ? t('deleteActive') : t('deleteKeyAria', { ref }),
+                onClick: () => actions.beginDelete(ref),
+              }, deleting ? t('deletingKey') : t('deleteKey'))
+              : null,
             h('button', {
               type: 'button',
               className: active ? 'ogs-switch ogs-switch-active' : 'ogs-switch',
@@ -1456,6 +1703,8 @@ window.__ModuleLoader__.load({
         ),
         renameForm,
         keyBlock,
+        deleteConfirmNode,
+        deleteErrorNode,
         revealErrorNode,
         body,
       );
@@ -1505,8 +1754,14 @@ window.__ModuleLoader__.load({
       if (state.switchError) {
         messages.push(h('div', { key: 'switch-error', className: 'ogs-error', role: 'alert' }, switchErrorText(state.switchError, tr)));
       }
-      if (state.addedRef) {
+      const addedRefs = Array.isArray(state.addedRefs) ? state.addedRefs : [];
+      if (addedRefs.length > 1) {
+        messages.push(h('div', { key: 'added-keys', className: 'ogs-success', role: 'status' }, tr('addedKeys', { refs: addedRefs.join(', ') })));
+      } else if (state.addedRef) {
         messages.push(h('div', { key: 'added-key', className: 'ogs-success', role: 'status' }, tr('addedKey', { ref: state.addedRef })));
+      }
+      if (state.deletedRef) {
+        messages.push(h('div', { key: 'deleted-key', className: 'ogs-success', role: 'status' }, tr('deletedKey', { ref: state.deletedRef })));
       }
       if (state.addError) {
         messages.push(h('div', { key: 'add-error', className: 'ogs-error', role: 'alert' }, tr(state.addError)));
@@ -1571,13 +1826,16 @@ window.__ModuleLoader__.load({
               },
             },
               h('label', { className: 'ogs-note', htmlFor: 'ogs-add-key' }, tr('addKeyLabel')),
-              h('input', {
+              h('textarea', {
                 id: 'ogs-add-key',
                 name: 'ogsKey',
                 ref: addInputRef,
-                type: 'password',
-                className: 'ogs-input',
+                rows: 3,
+                className: 'ogs-input ogs-secret',
                 autoComplete: 'off',
+                autoCapitalize: 'off',
+                autoCorrect: 'off',
+                spellCheck: false,
                 autoFocus: true,
                 disabled: state.adding,
                 placeholder: tr('addKeyPlaceholder'),
@@ -1724,6 +1982,9 @@ window.__ModuleLoader__.load({
         submitAdd: controller.addKey,
         openAdd: controller.openAdd,
         cancelAdd: controller.cancelAdd,
+        beginDelete: controller.beginDelete,
+        cancelDelete: controller.cancelDelete,
+        confirmDelete: controller.confirmDelete,
         showKey: controller.showKey,
         copyKey: controller.copyKey,
         beginRename: controller.beginRename,
@@ -1788,6 +2049,20 @@ window.__ModuleLoader__.load({
           }
           return { ok: true };
         },
+        async remove(ref) {
+          const { payload, ok } = await requestJson(KEY_DELETE_ROUTE, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            credentials: 'same-origin',
+            cache: 'no-store',
+            body: JSON.stringify({ ref }),
+          });
+          if (ok && payload !== null && payload.ok === true) return { ok: true };
+          const code = payload !== null && typeof payload.errorCode === 'string'
+            ? payload.errorCode
+            : 'request_failed';
+          return { ok: false, error: { code, message: 'Key delete failed' } };
+        },
         async resolve(ref) {
           const { payload, ok } = await requestJson(
             `${KEY_VALUE_ROUTE}?ref=${encodeURIComponent(ref)}`,
@@ -1848,6 +2123,8 @@ window.__ModuleLoader__.load({
       createLabelStore,
       readAndClearInput,
       mapAddError,
+      mapDeleteError,
+      parseKeyValues,
       translate,
     };
 

@@ -5,6 +5,7 @@ import * as plugin from '../index.js'
 
 const ROUTE_PATH = '/opencode-go-usage'
 const KEY_SET_ROUTE = '/opencode-go-key'
+const KEY_DELETE_ROUTE = '/opencode-go-key-delete'
 const KEY_VALUE_ROUTE = '/opencode-go-key-value'
 const USAGE_URL = 'https://opencode.ai/zen/go/v1/usage'
 const REFS = [
@@ -83,14 +84,26 @@ function resolveFrom(values) {
   }
 }
 
-function createHost(resolve = async () => undefined, { responders = {}, now = () => FIXED_NOW, rejection = undefined, describe = undefined, set = undefined } = {}) {
+function createHost(resolve = async () => undefined, { responders = {}, now = () => FIXED_NOW, rejection = undefined, describe = undefined, set = undefined, unset = undefined, activeRef = undefined } = {}) {
   const routes = new Map()
   const effects = []
   const calls = []
   const setCalls = []
+  const unsetCalls = []
   const describeCalls = []
 
   const ctx = {
+    get(name) {
+      if (name === 'settings' && activeRef !== undefined) {
+        return {
+          describe: () => [{
+            ns: 'llm-pi-ai',
+            value: { providers: { 'opencode-go': { apiKeyEnv: activeRef } } },
+          }],
+        }
+      }
+      return undefined
+    },
     webServer: {
       register(route) {
         assert.equal(routes.has(route.path), false, 'route registered twice')
@@ -111,6 +124,10 @@ function createHost(resolve = async () => undefined, { responders = {}, now = ()
       set(ref, value) {
         setCalls.push({ ref, value })
         return set ? set(ref, value) : Promise.resolve()
+      },
+      unset(ref) {
+        unsetCalls.push(ref)
+        return unset ? unset(ref) : Promise.resolve()
       },
     },
     connection: {
@@ -133,6 +150,7 @@ function createHost(resolve = async () => undefined, { responders = {}, now = ()
     effects,
     calls,
     setCalls,
+    unsetCalls,
     describeCalls,
     disposeAll() {
       while (effects.length > 0) effects.pop().dispose()
@@ -228,14 +246,17 @@ function assertFailure(entry, status, errorCode, error) {
 // Plugin shape and lifecycle
 // ---------------------------------------------------------------------------
 
-test('exports the host plugin entry and registers the three exact routes with disposers', () => {
+test('exports the host plugin entry and registers the four exact routes with disposers', () => {
   assert.deepEqual(Object.keys(plugin).sort(), ['apply', 'inject'])
   assert.deepEqual(plugin.inject, ['webServer', 'credentials', 'connection'])
   assert.equal(typeof plugin.apply, 'function')
 
   const host = createHost()
-  assert.deepEqual([...host.routes.keys()].sort(), [KEY_SET_ROUTE, KEY_VALUE_ROUTE, ROUTE_PATH].sort())
-  for (const path of [ROUTE_PATH, KEY_SET_ROUTE, KEY_VALUE_ROUTE]) {
+  assert.deepEqual(
+    [...host.routes.keys()].sort(),
+    [KEY_SET_ROUTE, KEY_DELETE_ROUTE, KEY_VALUE_ROUTE, ROUTE_PATH].sort(),
+  )
+  for (const path of [ROUTE_PATH, KEY_SET_ROUTE, KEY_DELETE_ROUTE, KEY_VALUE_ROUTE]) {
     const route = host.routes.get(path)
     assert.equal(route.kind, 'exact')
     assert.equal(route.path, path)
@@ -733,6 +754,117 @@ test('add-key and key-value routes reject untrusted connections before touching 
   const value = await callRoutePath(host, KEY_VALUE_ROUTE, { url: `${KEY_VALUE_ROUTE}?ref=${REFS[0]}` })
   assertJsonHeaders(value, 401)
   assert.deepEqual(value.json, { ok: false, errorCode: 'unauthenticated', error: 'Unauthorized' })
+})
+
+// ---------------------------------------------------------------------------
+// Delete-key route
+// ---------------------------------------------------------------------------
+
+test('delete-key clears a configured, writable, non-active slot and never echoes a value', async () => {
+  const host = createHost(resolveFrom(KEYS), {
+    describe: (ref) => Promise.resolve({ configured: ref === REFS[1], writable: true }),
+    activeRef: REFS[0],
+  })
+
+  const result = await callRoutePath(host, KEY_DELETE_ROUTE, {
+    method: 'POST',
+    body: JSON.stringify({ ref: REFS[1] }),
+  })
+  assertJsonHeaders(result, 200)
+  assertNoCors(result)
+  assert.deepEqual(result.json, { ok: true })
+  assert.deepEqual(host.describeCalls, [REFS[1]], 'the host re-checks the slot before deleting')
+  assert.deepEqual(host.unsetCalls, [REFS[1]])
+  assertNoLeak(result, Object.values(KEYS))
+})
+
+test('delete-key refuses unconfigured, non-writable, active, non-allowlisted, and malformed requests', async () => {
+  const host = createHost(resolveFrom(KEYS), {
+    describe: (ref) => {
+      if (ref === REFS[0]) return Promise.resolve({ configured: true, writable: true })
+      if (ref === REFS[1]) return Promise.resolve({ configured: false, writable: true })
+      if (ref === REFS[2]) return Promise.resolve({ configured: true, writable: false })
+      return Promise.resolve({ configured: false, writable: true })
+    },
+    activeRef: REFS[0],
+  })
+
+  const active = await callRoutePath(host, KEY_DELETE_ROUTE, {
+    method: 'POST',
+    body: JSON.stringify({ ref: REFS[0] }),
+  })
+  assertJsonHeaders(active, 409)
+  assert.deepEqual(active.json, { ok: false, errorCode: 'active_key', error: 'The active key cannot be deleted' })
+
+  const unconfigured = await callRoutePath(host, KEY_DELETE_ROUTE, {
+    method: 'POST',
+    body: JSON.stringify({ ref: REFS[1] }),
+  })
+  assertJsonHeaders(unconfigured, 409)
+  assert.deepEqual(unconfigured.json, { ok: false, errorCode: 'not_configured', error: 'Key is not configured' })
+
+  const unwritable = await callRoutePath(host, KEY_DELETE_ROUTE, {
+    method: 'POST',
+    body: JSON.stringify({ ref: REFS[2] }),
+  })
+  assertJsonHeaders(unwritable, 409)
+  assert.deepEqual(unwritable.json, { ok: false, errorCode: 'slot_unavailable', error: 'Slot is not writable' })
+
+  for (const body of [
+    JSON.stringify({ ref: 'OTHER_REF' }),
+    JSON.stringify({}),
+    '{nope',
+    JSON.stringify({ ref: REFS[3], padding: 'x'.repeat(16 * 1024) }),
+  ]) {
+    const result = await callRoutePath(host, KEY_DELETE_ROUTE, { method: 'POST', body })
+    const expectedStatus = body.length > 16 * 1024 ? 413 : 400
+    assertJsonHeaders(result, expectedStatus)
+    assert.equal(result.json.ok, false)
+  }
+
+  assert.deepEqual(host.unsetCalls, [], 'no deletion may happen for rejected requests')
+})
+
+test('delete-key maps credentials failures, is POST-only, and rejects untrusted connections', async () => {
+  const failingUnset = createHost(resolveFrom(KEYS), {
+    describe: () => Promise.resolve({ configured: true, writable: true }),
+    unset: () => Promise.reject(new Error('SECRET-UNSET-FAILURE')),
+  })
+  const rejected = await callRoutePath(failingUnset, KEY_DELETE_ROUTE, {
+    method: 'POST',
+    body: JSON.stringify({ ref: REFS[1] }),
+  })
+  assertJsonHeaders(rejected, 500)
+  assert.deepEqual(rejected.json, { ok: false, errorCode: 'credential_rejected', error: 'The credentials service rejected the deletion' })
+  assertNoLeak(rejected, ['SECRET-UNSET-FAILURE'])
+
+  const failingDescribe = createHost(resolveFrom(KEYS), {
+    describe: () => Promise.reject(new Error('SECRET-DESCRIBE-FAILURE')),
+  })
+  const describeFailed = await callRoutePath(failingDescribe, KEY_DELETE_ROUTE, {
+    method: 'POST',
+    body: JSON.stringify({ ref: REFS[1] }),
+  })
+  assertJsonHeaders(describeFailed, 500)
+  assert.deepEqual(describeFailed.json, { ok: false, errorCode: 'credential_error', error: 'Credential resolution failed' })
+
+  const notPost = await callRoutePath(failingUnset, KEY_DELETE_ROUTE, { method: 'GET' })
+  assert.equal(notPost.status, 405)
+  assert.equal(notPost.headers.allow, 'POST')
+  assertNoCors(notPost)
+
+  const untrusted = createHost(resolveFrom(KEYS), {
+    describe: () => Promise.resolve({ configured: true, writable: true }),
+    rejection: 401,
+  })
+  const guarded = await callRoutePath(untrusted, KEY_DELETE_ROUTE, {
+    method: 'POST',
+    body: JSON.stringify({ ref: REFS[1] }),
+  })
+  assertJsonHeaders(guarded, 401)
+  assert.deepEqual(guarded.json, { ok: false, errorCode: 'unauthenticated', error: 'Unauthorized' })
+  assert.deepEqual(untrusted.describeCalls, [])
+  assert.deepEqual(untrusted.unsetCalls, [])
 })
 
 // ---------------------------------------------------------------------------
