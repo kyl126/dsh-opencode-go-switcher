@@ -16,7 +16,7 @@
  * are never logged or cached by the host.
  */
 
-export const inject = ['webServer', 'credentials', 'connection']
+export const inject = ['webServer', 'credentials']
 
 const ROUTE_PATH = '/opencode-go-usage'
 const KEY_SET_ROUTE = '/opencode-go-key'
@@ -71,21 +71,25 @@ export function apply(ctx, config = {}) {
       const disposeUsage = ctx.webServer.register({
         kind: 'exact',
         path: ROUTE_PATH,
+        auth: 'required',
         handler: (req, res) => handleRequest(ctx, cache, inFlight, deps, req, res),
       })
       const disposeAdd = ctx.webServer.register({
         kind: 'exact',
         path: KEY_SET_ROUTE,
+        auth: 'required',
         handler: (req, res) => handleAddKey(ctx, req, res),
       })
       const disposeDelete = ctx.webServer.register({
         kind: 'exact',
         path: KEY_DELETE_ROUTE,
+        auth: 'required',
         handler: (req, res) => handleDeleteKey(ctx, req, res),
       })
       const disposeValue = ctx.webServer.register({
         kind: 'exact',
         path: KEY_VALUE_ROUTE,
+        auth: 'required',
         handler: (req, res) => handleKeyValue(ctx, req, res),
       })
       return () => {
@@ -99,25 +103,8 @@ export function apply(ctx, config = {}) {
   )
 }
 
-/**
- * Reject a request whose connection is not trusted. Returns true when the
- * response has already been written.
- */
-function rejectUntrusted(ctx, req, res) {
-  const rejection = ctx.connection.requestRejection(req)
-  if (rejection === undefined) return false
-  sendJson(res, rejection, {
-    ok: false,
-    errorCode: rejection === 401 ? 'unauthenticated' : 'forbidden',
-    error: rejection === 401 ? 'Unauthorized' : 'Forbidden',
-  })
-  return true
-}
-
 async function handleRequest(ctx, cache, inFlight, deps, req, res) {
   try {
-    if (rejectUntrusted(ctx, req, res)) return
-
     if (req.method !== 'GET') {
       sendJson(res, 405, { ok: false, errorCode: 'method_not_allowed', error: 'Method not allowed' }, { Allow: 'GET' })
       return
@@ -152,8 +139,6 @@ async function handleRequest(ctx, cache, inFlight, deps, req, res) {
  */
 async function handleAddKey(ctx, req, res) {
   try {
-    if (rejectUntrusted(ctx, req, res)) return
-
     if (req.method !== 'POST') {
       sendJson(res, 405, { ok: false, errorCode: 'method_not_allowed', error: 'Method not allowed' }, { Allow: 'POST' })
       return
@@ -228,8 +213,6 @@ async function handleAddKey(ctx, req, res) {
  */
 async function handleDeleteKey(ctx, req, res) {
   try {
-    if (rejectUntrusted(ctx, req, res)) return
-
     if (req.method !== 'POST') {
       sendJson(res, 405, { ok: false, errorCode: 'method_not_allowed', error: 'Method not allowed' }, { Allow: 'POST' })
       return
@@ -320,8 +303,6 @@ function isActiveRef(ctx, ref) {
  */
 async function handleKeyValue(ctx, req, res) {
   try {
-    if (rejectUntrusted(ctx, req, res)) return
-
     if (req.method !== 'GET') {
       sendJson(res, 405, { ok: false, errorCode: 'method_not_allowed', error: 'Method not allowed' }, { Allow: 'GET' })
       return

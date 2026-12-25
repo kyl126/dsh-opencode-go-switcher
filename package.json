@@ -42,5 +42,8 @@
       "platform": "web",
       "immediately": true
     }
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.5"
   }
 }

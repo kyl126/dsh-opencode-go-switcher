@@ -84,7 +84,7 @@ function resolveFrom(values) {
   }
 }
 
-function createHost(resolve = async () => undefined, { responders = {}, now = () => FIXED_NOW, rejection = undefined, describe = undefined, set = undefined, unset = undefined, activeRef = undefined } = {}) {
+function createHost(resolve = async () => undefined, { responders = {}, now = () => FIXED_NOW, describe = undefined, set = undefined, unset = undefined, activeRef = undefined } = {}) {
   const routes = new Map()
   const effects = []
   const calls = []
@@ -128,11 +128,6 @@ function createHost(resolve = async () => undefined, { responders = {}, now = ()
       unset(ref) {
         unsetCalls.push(ref)
         return unset ? unset(ref) : Promise.resolve()
-      },
-    },
-    connection: {
-      requestRejection() {
-        return typeof rejection === 'function' ? rejection() : rejection
       },
     },
     effect(effect) {
@@ -248,7 +243,7 @@ function assertFailure(entry, status, errorCode, error) {
 
 test('exports the host plugin entry and registers the four exact routes with disposers', () => {
   assert.deepEqual(Object.keys(plugin).sort(), ['apply', 'inject'])
-  assert.deepEqual(plugin.inject, ['webServer', 'credentials', 'connection'])
+  assert.deepEqual(plugin.inject, ['webServer', 'credentials'])
   assert.equal(typeof plugin.apply, 'function')
 
   const host = createHost()
@@ -260,6 +255,7 @@ test('exports the host plugin entry and registers the four exact routes with dis
     const route = host.routes.get(path)
     assert.equal(route.kind, 'exact')
     assert.equal(route.path, path)
+    assert.equal(route.auth, 'required', 'DSH 0.3+ webServer admission requires an authenticated peer')
     assert.equal(typeof route.handler, 'function')
   }
   assert.equal(host.effects.length, 1)
@@ -605,26 +601,6 @@ test('rejects non-GET methods with 405, Allow: GET, and no CORS headers', async 
   assert.equal(host.calls.length, 0, 'rejected methods must not trigger upstream fetches')
 })
 
-test('rejects untrusted connections before resolving credentials or fetching', async () => {
-  for (const [rejection, expected] of [
-    [401, { ok: false, errorCode: 'unauthenticated', error: 'Unauthorized' }],
-    [403, { ok: false, errorCode: 'forbidden', error: 'Forbidden' }],
-  ]) {
-    const resolveCalls = []
-    const host = createHost(async (ref) => {
-      resolveCalls.push(ref)
-      return { value: KEYS[ref], source: 'env' }
-    }, { rejection })
-
-    const result = await callRoute(host)
-    assertJsonHeaders(result, rejection)
-    assertNoCors(result)
-    assert.deepEqual(result.json, expected)
-    assert.deepEqual(resolveCalls, [])
-    assert.equal(host.calls.length, 0)
-  }
-})
-
 test('returns 404 for paths outside the exact route without resolving credentials', async () => {
   const resolveCalls = []
   const host = createHost(async (ref) => {
@@ -739,23 +715,6 @@ test('add-key maps credentials service failures to safe errors and is POST-only'
   assertNoCors(notPost)
 })
 
-test('add-key and key-value routes reject untrusted connections before touching credentials', async () => {
-  const host = createHost(resolveFrom(KEYS), { rejection: 401 })
-
-  const add = await callRoutePath(host, KEY_SET_ROUTE, {
-    method: 'POST',
-    body: JSON.stringify({ ref: REFS[3], value: 'sk-test-guard-44444' }),
-  })
-  assertJsonHeaders(add, 401)
-  assert.deepEqual(add.json, { ok: false, errorCode: 'unauthenticated', error: 'Unauthorized' })
-  assert.deepEqual(host.describeCalls, [])
-  assert.deepEqual(host.setCalls, [])
-
-  const value = await callRoutePath(host, KEY_VALUE_ROUTE, { url: `${KEY_VALUE_ROUTE}?ref=${REFS[0]}` })
-  assertJsonHeaders(value, 401)
-  assert.deepEqual(value.json, { ok: false, errorCode: 'unauthenticated', error: 'Unauthorized' })
-})
-
 // ---------------------------------------------------------------------------
 // Delete-key route
 // ---------------------------------------------------------------------------
@@ -825,7 +784,7 @@ test('delete-key refuses unconfigured, non-writable, active, non-allowlisted, an
   assert.deepEqual(host.unsetCalls, [], 'no deletion may happen for rejected requests')
 })
 
-test('delete-key maps credentials failures, is POST-only, and rejects untrusted connections', async () => {
+test('delete-key maps credentials failures and is POST-only', async () => {
   const failingUnset = createHost(resolveFrom(KEYS), {
     describe: () => Promise.resolve({ configured: true, writable: true }),
     unset: () => Promise.reject(new Error('SECRET-UNSET-FAILURE')),
@@ -852,19 +811,6 @@ test('delete-key maps credentials failures, is POST-only, and rejects untrusted 
   assert.equal(notPost.status, 405)
   assert.equal(notPost.headers.allow, 'POST')
   assertNoCors(notPost)
-
-  const untrusted = createHost(resolveFrom(KEYS), {
-    describe: () => Promise.resolve({ configured: true, writable: true }),
-    rejection: 401,
-  })
-  const guarded = await callRoutePath(untrusted, KEY_DELETE_ROUTE, {
-    method: 'POST',
-    body: JSON.stringify({ ref: REFS[1] }),
-  })
-  assertJsonHeaders(guarded, 401)
-  assert.deepEqual(guarded.json, { ok: false, errorCode: 'unauthenticated', error: 'Unauthorized' })
-  assert.deepEqual(untrusted.describeCalls, [])
-  assert.deepEqual(untrusted.unsetCalls, [])
 })
 
 // ---------------------------------------------------------------------------
