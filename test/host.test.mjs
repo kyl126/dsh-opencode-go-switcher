@@ -84,7 +84,7 @@ function resolveFrom(values) {
   }
 }
 
-function createHost(resolve = async () => undefined, { responders = {}, now = () => FIXED_NOW, describe = undefined, set = undefined, unset = undefined, activeRef = undefined } = {}) {
+function createHost(resolve = async () => undefined, { responders = {}, now = () => FIXED_NOW, rejection = undefined, describe = undefined, set = undefined, unset = undefined, activeRef = undefined } = {}) {
   const routes = new Map()
   const effects = []
   const calls = []
@@ -130,6 +130,13 @@ function createHost(resolve = async () => undefined, { responders = {}, now = ()
         return unset ? unset(ref) : Promise.resolve()
       },
     },
+    connection: rejection === undefined
+      ? {}
+      : {
+        requestRejection() {
+          return typeof rejection === 'function' ? rejection() : rejection
+        },
+      },
     effect(effect) {
       const dispose = effect()
       effects.push({ dispose })
@@ -243,7 +250,7 @@ function assertFailure(entry, status, errorCode, error) {
 
 test('exports the host plugin entry and registers the four exact routes with disposers', () => {
   assert.deepEqual(Object.keys(plugin).sort(), ['apply', 'inject'])
-  assert.deepEqual(plugin.inject, ['webServer', 'credentials'])
+  assert.deepEqual(plugin.inject, ['webServer', 'credentials', 'connection'])
   assert.equal(typeof plugin.apply, 'function')
 
   const host = createHost()
@@ -263,6 +270,60 @@ test('exports the host plugin entry and registers the four exact routes with dis
   host.disposeAll()
   assert.equal(host.routes.size, 0, 'unloading must unregister every route')
   assert.equal(host.effects.length, 0)
+})
+
+test('keeps legacy DSH 0.2.x admission through connection.requestRejection', async () => {
+  for (const [rejection, expected] of [
+    [401, { ok: false, errorCode: 'unauthenticated', error: 'Unauthorized' }],
+    [403, { ok: false, errorCode: 'forbidden', error: 'Forbidden' }],
+  ]) {
+    const resolveCalls = []
+    const host = createHost(async (ref) => {
+      resolveCalls.push(ref)
+      return { value: KEYS[ref], source: 'env' }
+    }, { rejection })
+
+    for (const path of [ROUTE_PATH, KEY_SET_ROUTE, KEY_DELETE_ROUTE, KEY_VALUE_ROUTE]) {
+      assert.equal(
+        host.routes.get(path).auth,
+        undefined,
+        'legacy DSH WebServer has no auth option; admission stays on the connection',
+      )
+    }
+
+    const result = await callRoute(host)
+    assertJsonHeaders(result, rejection)
+    assertNoCors(result)
+    assert.deepEqual(result.json, expected)
+    assert.deepEqual(resolveCalls, [])
+    assert.equal(host.calls.length, 0)
+  }
+})
+
+test('legacy admission rejects add-key, delete-key, and key-value requests before credentials', async () => {
+  const host = createHost(resolveFrom(KEYS), { rejection: 403 })
+
+  const add = await callRoutePath(host, KEY_SET_ROUTE, {
+    method: 'POST',
+    body: JSON.stringify({ ref: REFS[3], value: 'sk-test-guard-44444' }),
+  })
+  assertJsonHeaders(add, 403)
+  assert.deepEqual(add.json, { ok: false, errorCode: 'forbidden', error: 'Forbidden' })
+
+  const value = await callRoutePath(host, KEY_VALUE_ROUTE, { url: `${KEY_VALUE_ROUTE}?ref=${REFS[0]}` })
+  assertJsonHeaders(value, 403)
+  assert.deepEqual(value.json, { ok: false, errorCode: 'forbidden', error: 'Forbidden' })
+
+  const del = await callRoutePath(host, KEY_DELETE_ROUTE, {
+    method: 'POST',
+    body: JSON.stringify({ ref: REFS[1] }),
+  })
+  assertJsonHeaders(del, 403)
+  assert.deepEqual(del.json, { ok: false, errorCode: 'forbidden', error: 'Forbidden' })
+
+  assert.deepEqual(host.describeCalls, [])
+  assert.deepEqual(host.setCalls, [])
+  assert.deepEqual(host.unsetCalls, [])
 })
 
 // ---------------------------------------------------------------------------

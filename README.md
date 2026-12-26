@@ -18,7 +18,7 @@
 
 ## 安装
 
-前提：DSH Desktop 已安装，并且正在使用 `desktop` profile；需要 DSH 0.3.0-rc.5 及以上版本。
+前提：DSH Desktop 已安装，并且正在使用 `desktop` profile；支持 DSH 0.2.1-rc.3 以及 0.3.0-rc.5 及以上版本（插件会自动适配两个版本的路由准入方式）。
 
 在 DSH Desktop 的「插件 → 添加插件」中填入仓库地址：
 
@@ -71,7 +71,7 @@ dsh plugin --profile desktop add https://github.com/kyl126/dsh-opencode-go-switc
 - 客户端同样永不读取凭据文件。添加 Key 时客户端先通过 `remote.credentials.describe` 检查槽位，再经同源 `POST /opencode-go-key` 由 Host 调用 `ctx.credentials.set(ref, value)` 写入；Host 会重新检查槽位，响应不包含 Key 值。输入值在提交时同步从输入框读取并清空，不进入控制器状态、React 状态、存储、标签、DOM 文本、ARIA 或日志。
 - 删除 Key 只通过同源 `POST /opencode-go-key-delete`：Host 重新检查该引用已配置且可写，拒绝删除当前生效的 Key，然后调用 `ctx.credentials.unset(ref)`；响应不包含任何 Key 值，也不回显被删除的值。
 - 切换 Key 只通过 `remote.settings.mutate` 修改 `apiKeyEnv` 引用名；添加、删除 Key 和重命名都不调用 `settings.mutate`，也不会改变 `apiKeyEnv` 或自动切换当前 Key。
-- 四个路由都声明 DSH WebServer 的 `auth: 'required'` 准入，只接受已认证的同源请求；`GET /opencode-go-key-value` 只在用户显式点击“显示值”后返回所选单个白名单引用的当前值，值仅保存在瞬时状态，关闭面板、隐藏或切换后立即清除。
+- 在 DSH 0.3 及以上版本中，四个路由声明 DSH WebServer 的 `auth: 'required'` 准入，只接受已认证的同源请求；在 DSH 0.2.x 中沿用 `connection.requestRejection` 校验受信任连接。`GET /opencode-go-key-value` 只在用户显式点击“显示值”后返回所选单个白名单引用的当前值，值仅保存在瞬时状态，关闭面板、隐藏或切换后立即清除。
 - 显示别名是非敏感数据，只保存到 `localStorage` 的 `opencode-go-switcher:labels` 命名空间（异常时回退到内存）；标签经过 trim、去控制字符和长度上限处理，由 React 作为纯文本渲染。
 
 ## 限制

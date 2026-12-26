@@ -17,7 +17,7 @@ The base three references are always shown. `_4`–`_6` are shown only when conf
 
 ## User requirements
 
-1. Installable local DSH Web plugin, usable from the desktop app's UI.
+1. Installable local DSH Web plugin, usable from the desktop app's UI; it must run on DSH 0.2.1-rc.3 (legacy connection admission) and DSH 0.3.0-rc.5+ (WebServer auth admission).
 2. Clicking the plugin control opens a dropdown that lists the key slots and shows which one is currently active. The popup anchors by its right edge to the trigger's right edge and expands up/left (from the top-left), clamped inside the viewport; a zero-size trigger rect falls back safely.
 3. Selecting another key makes it the active `opencode-go` API key for subsequent LLM requests, without restarting DSH and without hand-editing files. Only the explicit switch button may call `settings.mutate`; the plugin never auto-switches keys.
 4. The dropdown shows each key's live remaining OpenCode Go usage allowance, refreshed from OpenCode Go, for the rolling (5-hour), weekly, and monthly windows. Each window's reset time is shown directly after that window's remaining percentage, not grouped separately at the bottom. Each window has a small ring with green for remaining available quota and red for used quota.

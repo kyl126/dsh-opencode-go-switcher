@@ -16,7 +16,7 @@
  * are never logged or cached by the host.
  */
 
-export const inject = ['webServer', 'credentials']
+export const inject = ['webServer', 'credentials', 'connection']
 
 const ROUTE_PATH = '/opencode-go-usage'
 const KEY_SET_ROUTE = '/opencode-go-key'
@@ -65,31 +65,35 @@ export function apply(ctx, config = {}) {
     now: config?.now ?? Date.now,
     fetch: config?.fetch ?? defaultFetch,
   }
+  // DSH 0.2.x exposes connection.requestRejection and its WebServer has no
+  // route admission option. DSH 0.3 removed that method and requires explicit
+  // WebServer auth. Detecting the running host keeps one package working on both.
+  const admission = usesLegacyAdmission(ctx) ? {} : { auth: 'required' }
 
   ctx.effect(
     () => {
       const disposeUsage = ctx.webServer.register({
         kind: 'exact',
         path: ROUTE_PATH,
-        auth: 'required',
+        ...admission,
         handler: (req, res) => handleRequest(ctx, cache, inFlight, deps, req, res),
       })
       const disposeAdd = ctx.webServer.register({
         kind: 'exact',
         path: KEY_SET_ROUTE,
-        auth: 'required',
+        ...admission,
         handler: (req, res) => handleAddKey(ctx, req, res),
       })
       const disposeDelete = ctx.webServer.register({
         kind: 'exact',
         path: KEY_DELETE_ROUTE,
-        auth: 'required',
+        ...admission,
         handler: (req, res) => handleDeleteKey(ctx, req, res),
       })
       const disposeValue = ctx.webServer.register({
         kind: 'exact',
         path: KEY_VALUE_ROUTE,
-        auth: 'required',
+        ...admission,
         handler: (req, res) => handleKeyValue(ctx, req, res),
       })
       return () => {
@@ -103,8 +107,29 @@ export function apply(ctx, config = {}) {
   )
 }
 
+function usesLegacyAdmission(ctx) {
+  return typeof ctx.connection?.requestRejection === 'function'
+}
+
+/**
+ * Legacy DSH 0.2.x admission. DSH 0.3 enforces auth at the WebServer layer
+ * instead, so this is a no-op there.
+ */
+function rejectUntrusted(ctx, req, res) {
+  if (!usesLegacyAdmission(ctx)) return false
+  const rejection = ctx.connection.requestRejection(req)
+  if (rejection === undefined) return false
+  sendJson(res, rejection, {
+    ok: false,
+    errorCode: rejection === 401 ? 'unauthenticated' : 'forbidden',
+    error: rejection === 401 ? 'Unauthorized' : 'Forbidden',
+  })
+  return true
+}
+
 async function handleRequest(ctx, cache, inFlight, deps, req, res) {
   try {
+    if (rejectUntrusted(ctx, req, res)) return
     if (req.method !== 'GET') {
       sendJson(res, 405, { ok: false, errorCode: 'method_not_allowed', error: 'Method not allowed' }, { Allow: 'GET' })
       return
@@ -139,6 +164,7 @@ async function handleRequest(ctx, cache, inFlight, deps, req, res) {
  */
 async function handleAddKey(ctx, req, res) {
   try {
+    if (rejectUntrusted(ctx, req, res)) return
     if (req.method !== 'POST') {
       sendJson(res, 405, { ok: false, errorCode: 'method_not_allowed', error: 'Method not allowed' }, { Allow: 'POST' })
       return
@@ -213,6 +239,7 @@ async function handleAddKey(ctx, req, res) {
  */
 async function handleDeleteKey(ctx, req, res) {
   try {
+    if (rejectUntrusted(ctx, req, res)) return
     if (req.method !== 'POST') {
       sendJson(res, 405, { ok: false, errorCode: 'method_not_allowed', error: 'Method not allowed' }, { Allow: 'POST' })
       return
@@ -303,6 +330,7 @@ function isActiveRef(ctx, ref) {
  */
 async function handleKeyValue(ctx, req, res) {
   try {
+    if (rejectUntrusted(ctx, req, res)) return
     if (req.method !== 'GET') {
       sendJson(res, 405, { ok: false, errorCode: 'method_not_allowed', error: 'Method not allowed' }, { Allow: 'GET' })
       return
