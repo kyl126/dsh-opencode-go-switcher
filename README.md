@@ -8,6 +8,7 @@
 - 固定白名单支持六个凭据引用：`OPENCODE_GO_API_KEY`、`OPENCODE_GO_API_KEY_2`、`OPENCODE_GO_API_KEY_3`、`OPENCODE_GO_API_KEY_4`、`OPENCODE_GO_API_KEY_5`、`OPENCODE_GO_API_KEY_6`。基础三个始终显示，`_4`–`_6` 仅在已配置或当前生效时显示。
 - 同时显示所有已配置 Key 的 OpenCode Go 五小时滚动、每周、每月用量（接口返回的是已用百分比，界面显示剩余百分比，并把各自的重置时间显示在该额度后面）；Host 并行拉取所有已配置 Key，一次刷新即可看到全部 Key 的额度。每个额度旁有一个小圆环：绿色表示剩余可用额度，红色表示已用额度。
 - 一键切换当前生效的 Key：通过 DSH 的 `llm-pi-ai` 设置把 `providers.opencode-go.apiKeyEnv` 指向对应的凭据引用，下一次模型请求生效，无需重启。
+- 自动配置提供方：插件加载、打开面板或刷新设置时，如果当前 profile 缺少 `opencode-go` 提供方或其 `apiKeyEnv`，会自动补上最小配置（优先指向已经保存了 Key 的白名单引用，没有 Key 时使用 `OPENCODE_GO_API_KEY`）；已有提供方配置不会被覆盖，默认模型也不会被修改。
 - 一次添加多个 Key：面板内粘贴一个或多个 API Key（每行一个，或用空格/逗号分隔）后，通过 `remote.credentials.describe` 重新读取槽位，按顺序写入空闲且可写的槽位；空闲槽位不足时整批拒绝，写入中途失败会报告已写入的槽位；绝不覆盖已有槽位。
 - 删除 Key：已配置且非当前生效的 Key 可删除；先内联确认，再通过 Host 路由调用 `credentials.unset` 清除凭据并移除该 Key 的本地显示别名。当前生效的 Key 不能删除，需先切换到其他 Key；失败时显示安全文案，不回显 Key 值。
 - 给任意 Key（包括当前生效的 Key）设置仅用于显示的别名；别名保存在浏览器 `localStorage` 的插件命名空间（`opencode-go-switcher:labels`）中，可重置。
@@ -18,7 +19,7 @@
 
 ## 安装
 
-前提：DSH Desktop 已安装，并且正在使用 `desktop` profile；支持 DSH 0.2.1-rc.3 以及 0.3.0-rc.5 及以上版本（插件会自动适配两个版本的路由准入方式）。
+适用于 DSH Desktop 和 DSH Web（`dsh web`），支持 DSH 0.2.1-rc.3 以及 0.3.0-rc.5 及以上版本（插件会自动适配两个版本的路由准入方式）。DSH Desktop 使用 `desktop` profile，`dsh web` 默认使用 `web` profile；使用自定义 profile 时，把下面示例中的 `desktop` / `web` 换成实际 profile 名称。
 
 在 DSH Desktop 的「插件 → 添加插件」中填入仓库地址：
 
@@ -26,19 +27,25 @@
 https://github.com/kyl126/dsh-opencode-go-switcher
 ```
 
-也可以使用 DSH 自带 CLI（Desktop 的 `desktop` profile 由应用管理，建议优先使用应用内安装）：
+Desktop 也可以使用 DSH 自带 CLI（Desktop 的 `desktop` profile 由应用管理，建议优先使用应用内安装）：
 
 ```powershell
 dsh plugin --profile desktop add https://github.com/kyl126/dsh-opencode-go-switcher
 ```
 
-安装后插件会通过 HMR 加载；如果界面未出现，请刷新 DSH 页面或重启 DSH Desktop。
+DSH Web 使用 CLI 安装到当前 Web profile（默认 `web`）：
 
-### 使用前配置：添加 opencode-go 提供方
+```powershell
+dsh plugin --profile web add https://github.com/kyl126/dsh-opencode-go-switcher
+```
 
-本插件只负责切换/保存/删除 Key 和查询额度，**不会创建 `opencode-go` 提供方**。首次使用前，请在 DSH 的 Models 设置页添加 `opencode-go` 提供方（DSH 内置的 pi-ai 模型目录已包含该提供方），并把它的 `apiKeyEnv` 设为 `OPENCODE_GO_API_KEY`（或 `_2`–`_6` 中任一已配置的引用）。
+安装后插件会通过 HMR 加载；如果界面未出现，请刷新 DSH 页面或重启 DSH。不同 profile 的提供方配置互不影响；Key 凭据库是共享的，一个 profile 里添加的 Key 可以被另一个 profile 引用。
 
-需要手工配置时，在 profile 的 `cordis.patch.yml` 中加入：
+### 首次使用：自动配置 opencode-go 提供方
+
+安装并加载插件后，如果当前 profile 还没有 `opencode-go` 提供方，或提供方缺少 `apiKeyEnv`，插件会在加载、打开面板或刷新设置时自动补上最小配置，不需要手工改 `cordis.patch.yml`。已经用插件或 DSH 在某个白名单引用（`OPENCODE_GO_API_KEY` 或 `_2`–`_6`）下保存了 Key 时，会自动指向已有的引用；还没有任何 Key 时使用 `OPENCODE_GO_API_KEY`，之后在插件里添加 Key 即可。
+
+插件只补缺失的提供方或 `apiKeyEnv`：**不会覆盖已有提供方配置，也不会修改默认模型**。如果当前 profile 的设置只读、自动写入失败，或你希望手工配置，可以在「设置 → 模型」中添加 `opencode-go` 提供方，或在当前 profile 的 `cordis.patch.yml` 中加入下面的配置（`apiKeyEnv` 替换成已配置的引用；如果已经有 `id: llm-pi-ai` 条目，把 `providers.opencode-go` 合并进去即可，不要重复追加整段）：
 
 ```yaml
 - id: llm-pi-ai
@@ -48,7 +55,7 @@ dsh plugin --profile desktop add https://github.com/kyl126/dsh-opencode-go-switc
         apiKeyEnv: OPENCODE_GO_API_KEY
 ```
 
-没有这个提供方配置时，面板会提示“缺少 opencode-go 提供方或其 apiKeyEnv 设置”。
+DSH Desktop 的配置路径是 `%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml`，`dsh web` 默认是 `%USERPROFILE%\.dsh\profiles\web\cordis.patch.yml`；自定义 profile 使用对应目录。`opencode-go` 提供方不会自动修改默认模型，请在「设置 → 模型」或模型选择器里选择需要的 OpenCode Go 模型。若自动补全失败且没有手动配置，面板会提示“缺少 opencode-go 提供方或其 apiKeyEnv 设置”。
 
 ## 使用
 
@@ -70,7 +77,7 @@ dsh plugin --profile desktop add https://github.com/kyl126/dsh-opencode-go-switc
 - 额度路由只返回清洗后的 `rolling`/`weekly`/`monthly` 的 `status`、`percent`、`resetsAt`，不返回 Key、上游原始响应或任意未知字段。Host 永不读取凭据文件。
 - 客户端同样永不读取凭据文件。添加 Key 时客户端先通过 `remote.credentials.describe` 检查槽位，再经同源 `POST /opencode-go-key` 由 Host 调用 `ctx.credentials.set(ref, value)` 写入；Host 会重新检查槽位，响应不包含 Key 值。输入值在提交时同步从输入框读取并清空，不进入控制器状态、React 状态、存储、标签、DOM 文本、ARIA 或日志。
 - 删除 Key 只通过同源 `POST /opencode-go-key-delete`：Host 重新检查该引用已配置且可写，拒绝删除当前生效的 Key，然后调用 `ctx.credentials.unset(ref)`；响应不包含任何 Key 值，也不回显被删除的值。
-- 切换 Key 只通过 `remote.settings.mutate` 修改 `apiKeyEnv` 引用名；添加、删除 Key 和重命名都不调用 `settings.mutate`，也不会改变 `apiKeyEnv` 或自动切换当前 Key。
+- 切换 Key 只通过 `remote.settings.mutate` 修改 `apiKeyEnv` 引用名；此外，仅当当前 profile 缺少 `opencode-go` 提供方或其 `apiKeyEnv` 时，插件会在加载、打开面板或刷新设置时自动补上这项配置（不覆盖已有配置）。添加、删除 Key 和重命名都不调用 `settings.mutate`，也不会改变已有 `apiKeyEnv` 或自动切换当前 Key。
 - 在 DSH 0.3 及以上版本中，四个路由声明 DSH WebServer 的 `auth: 'required'` 准入，只接受已认证的同源请求；在 DSH 0.2.x 中沿用 `connection.requestRejection` 校验受信任连接。`GET /opencode-go-key-value` 只在用户显式点击“显示值”后返回所选单个白名单引用的当前值，值仅保存在瞬时状态，关闭面板、隐藏或切换后立即清除。
 - 显示别名是非敏感数据，只保存到 `localStorage` 的 `opencode-go-switcher:labels` 命名空间（异常时回退到内存）；标签经过 trim、去控制字符和长度上限处理，由 React 作为纯文本渲染。
 
