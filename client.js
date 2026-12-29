@@ -93,7 +93,7 @@ window.__ModuleLoader__.load({
         collapseAria: 'Collapse key list',
         expandAria: 'Expand key list',
         noKeysHint: 'No keys configured yet. Use "Add key" below to paste one or more keys.',
-        providerHint: 'Add an opencode-go provider in the DSH Models page, or add this to the profile cordis.patch.yml:',
+        providerHint: 'Could not configure it automatically. Add an opencode-go provider in Settings → Models, or add this to the profile cordis.patch.yml:',
         rename: 'Rename',
         renameAria: 'Rename {ref}',
         renameLabel: 'Display name for {ref}',
@@ -190,7 +190,7 @@ window.__ModuleLoader__.load({
         collapseAria: '收起 Key 列表',
         expandAria: '展开 Key 列表',
         noKeysHint: '还没有配置 Key；点击下方“添加 Key”粘贴一个或多个 Key。',
-        providerHint: '请在 DSH 的 Models 设置页添加 opencode-go 提供方，或在 profile 的 cordis.patch.yml 中加入：',
+        providerHint: '未能自动补全配置。请在「设置 → 模型」中添加 opencode-go 提供方，或在 profile 的 cordis.patch.yml 中加入：',
         rename: '重命名',
         renameAria: '重命名 {ref}',
         renameLabel: '{ref} 的显示名称',
@@ -712,21 +712,32 @@ window.__ModuleLoader__.load({
         : null;
     }
 
-    function parseDescribe(response) {
+    function inspectProviderSettings(response) {
       if (!isRecord(response) || response.ok !== true || !isRecord(response.value)) {
         return { ok: false, errorKey: 'settingsReadFailed' };
       }
       const namespace = readNamespace(response.value, SETTINGS_NS);
       if (!namespace) return { ok: false, errorKey: 'namespaceMissing' };
-      const activeRef = activeRefOf(namespace);
-      if (!providerOf(namespace) || activeRef === null) {
+      return {
+        ok: true,
+        writable: response.value.writable === true,
+        revision: namespace.revision,
+        provider: providerOf(namespace),
+        activeRef: activeRefOf(namespace),
+      };
+    }
+
+    function parseDescribe(response) {
+      const info = inspectProviderSettings(response);
+      if (!info.ok) return { ok: false, errorKey: info.errorKey };
+      if (!info.provider || info.activeRef === null) {
         return { ok: false, errorKey: 'providerMissing' };
       }
       return {
         ok: true,
-        writable: response.value.writable === true,
-        activeRef,
-        revision: namespace.revision,
+        writable: info.writable,
+        activeRef: info.activeRef,
+        revision: info.revision,
       };
     }
 
@@ -820,6 +831,7 @@ window.__ModuleLoader__.load({
       let visibilityUnsubscribe = null;
       let activeAbort = null;
       let settingsSequence = 0;
+      let providerSetupInFlight = null;
       let loadGeneration = 0;
       const startCollapsed = options.startCollapsed !== false;
 
@@ -889,6 +901,88 @@ window.__ModuleLoader__.load({
         }
       }
 
+      async function preferredSetupRef() {
+        try {
+          if (credentials && typeof credentials.describe === 'function') {
+            const described = await credentials.describe(KEY_REFS);
+            const slots = parseCredentialDescribe(described);
+            if (slots !== null) {
+              const configured = KEY_REFS.find(
+                (ref) => isRecord(slots[ref]) && slots[ref].configured === true,
+              );
+              if (configured !== undefined) return configured;
+            }
+          }
+        } catch {
+          // Fall back to the base reference; the provider can still be created.
+        }
+        return KEY_REFS[0];
+      }
+
+      /**
+       * Fill only a missing opencode-go provider/apiKeyEnv. Existing provider
+       * configuration is never replaced, and the default model is untouched.
+       */
+      async function setupProviderIfMissing(response) {
+        if (providerSetupInFlight !== null) return providerSetupInFlight;
+        const info = inspectProviderSettings(response);
+        if (!info.ok || !info.writable) return { ok: false };
+        if (info.provider && info.activeRef !== null) {
+          return { ok: true, activeRef: info.activeRef, alreadyConfigured: true };
+        }
+        const run = (async () => {
+          const targetRef = await preferredSetupRef();
+          if (disposed) return { ok: false };
+          let mutated = null;
+          try {
+            mutated = await settings.mutate(
+              SETTINGS_NS,
+              [{ op: 'set', path: ACTIVE_REF_PATH, value: targetRef }],
+              info.revision,
+            );
+          } catch {
+            mutated = null;
+          }
+          if (disposed) return { ok: false };
+          const active = isRecord(mutated) && mutated.ok === true ? activeRefOf(mutated.value) : null;
+          if (active === null) return { ok: false };
+          return { ok: true, activeRef: active, alreadyConfigured: false };
+        })();
+        providerSetupInFlight = run;
+        try {
+          return await run;
+        } finally {
+          if (providerSetupInFlight === run) providerSetupInFlight = null;
+        }
+      }
+
+      async function ensureProvider() {
+        if (disposed) return { ok: false };
+        if (providerSetupInFlight !== null) return providerSetupInFlight;
+        let response = null;
+        try {
+          response = await settings.describe();
+        } catch {
+          response = null;
+        }
+        if (disposed) return { ok: false };
+        const info = inspectProviderSettings(response);
+        if (!info.ok) return { ok: false };
+        if (info.provider && info.activeRef !== null) {
+          return { ok: true, activeRef: info.activeRef, alreadyConfigured: true };
+        }
+        const setup = await setupProviderIfMissing(response);
+        if (disposed || !setup.ok) return setup;
+        settingsSequence += 1;
+        patchSettings({
+          status: 'ready',
+          writable: true,
+          activeRef: setup.activeRef,
+          errorKey: null,
+        });
+        return setup;
+      }
+
       async function syncSettings(quiet = false) {
         if (disposed) return;
         const sequence = ++settingsSequence;
@@ -904,6 +998,20 @@ window.__ModuleLoader__.load({
         if (disposed || sequence !== settingsSequence) return;
         const parsed = parseDescribe(response);
         if (!parsed.ok) {
+          if (parsed.errorKey === 'providerMissing') {
+            const setup = await setupProviderIfMissing(response);
+            if (disposed || sequence !== settingsSequence) return;
+            if (setup.ok) {
+              settingsSequence += 1;
+              patchSettings({
+                status: 'ready',
+                writable: true,
+                activeRef: setup.activeRef,
+                errorKey: null,
+              });
+              return;
+            }
+          }
           patchSettings({
             status: 'error',
             writable: false,
@@ -1500,6 +1608,7 @@ window.__ModuleLoader__.load({
         toggle,
         toggleCollapsed,
         refresh,
+        ensureProvider,
         choose,
         addKey,
         openAdd,
@@ -2413,6 +2522,8 @@ window.__ModuleLoader__.load({
         keyApi: createHostKeyApi((url, init) => globalThis.fetch(url, init)),
         labels: createLabelStore(),
       });
+      // Auto-provision a missing opencode-go provider as soon as the plugin loads.
+      void controller.ensureProvider();
       ctx.effect(() => () => controller.dispose(), 'opencode-go-switcher: controller');
       ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
         name: 'conversation.composer.dock',
@@ -2433,6 +2544,7 @@ window.__ModuleLoader__.load({
       normalizeEntry,
       normalizeRefs,
       parseDescribe,
+      inspectProviderSettings,
       parseCredentialDescribe,
       allSlotsConfigured,
       rowVisible,

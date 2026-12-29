@@ -2057,3 +2057,117 @@ test('refresh syncs external settings changes and ignores stale describe respons
   assert.equal(controller.getSnapshot().settings.activeRef, REFS[2]);
   controller.dispose();
 });
+
+test('automatically adds a missing opencode-go provider using an existing configured key', async () => {
+  const settings = createSettings({ activeRef: null });
+  const credentials = createCredentials({
+    initial: { [REFS[3]]: { configured: true, writable: true } },
+  });
+  const { controller } = await openLoaded({ settings, credentials });
+  const state = controller.getSnapshot();
+
+  assert.equal(settings.calls.mutate.length, 1);
+  assert.equal(settings.calls.mutate[0].ns, 'llm-pi-ai');
+  assert.equal(settings.calls.mutate[0].rev, 5);
+  assert.deepEqual(settings.calls.mutate[0].ops, [
+    { op: 'set', path: ['providers', 'opencode-go', 'apiKeyEnv'], value: REFS[3] },
+  ]);
+  assert.equal(state.settings.status, 'ready');
+  assert.equal(state.settings.activeRef, REFS[3]);
+  assert.equal(state.settings.errorKey, null);
+  assert.deepEqual(credentials.calls.describe, [REFS]);
+  assert.equal(credentials.calls.set.length, 0, 'provider setup must not write credentials');
+  controller.dispose();
+});
+
+test('provider setup falls back to the base key reference when no key is configured', async () => {
+  const settings = createSettings({ activeRef: null });
+  const credentials = createCredentials();
+  const { controller } = await openLoaded({ settings, credentials });
+  const state = controller.getSnapshot();
+
+  assert.equal(settings.calls.mutate.length, 1);
+  assert.deepEqual(settings.calls.mutate[0].ops, [
+    { op: 'set', path: ['providers', 'opencode-go', 'apiKeyEnv'], value: REFS[0] },
+  ]);
+  assert.equal(state.settings.status, 'ready');
+  assert.equal(state.settings.activeRef, REFS[0]);
+  controller.dispose();
+});
+
+test('provider setup never overwrites an existing opencode-go provider', async () => {
+  const settings = createSettings({ activeRef: REFS[1], revision: 7 });
+  const credentials = createCredentials({
+    initial: { [REFS[3]]: { configured: true, writable: true } },
+  });
+  const { controller } = await openLoaded({ settings, credentials });
+  const state = controller.getSnapshot();
+
+  assert.equal(settings.calls.mutate.length, 0);
+  assert.equal(state.settings.status, 'ready');
+  assert.equal(state.settings.activeRef, REFS[1]);
+  assert.equal(credentials.calls.describe.length, 0, 'existing providers need no credential lookup');
+  controller.dispose();
+});
+
+test('provider setup stays inert when settings are read-only and reports providerMissing', async () => {
+  const settings = createSettings({ activeRef: null, writable: false });
+  const credentials = createCredentials({
+    initial: { [REFS[0]]: { configured: true, writable: true } },
+  });
+  const { controller } = await openLoaded({ settings, credentials });
+  const state = controller.getSnapshot();
+
+  assert.equal(settings.calls.mutate.length, 0);
+  assert.equal(credentials.calls.describe.length, 0);
+  assert.equal(state.settings.status, 'error');
+  assert.equal(state.settings.errorKey, 'providerMissing');
+  controller.dispose();
+});
+
+test('plugin client auto-adds a missing provider immediately when it loads', async () => {
+  const settings = createSettings({ activeRef: null });
+  const credentials = createCredentials({
+    initial: { [REFS[1]]: { configured: true, writable: true } },
+  });
+  const disposers = [];
+  let registrations = 0;
+  const ctx = {
+    effect(fn) {
+      const dispose = fn();
+      if (typeof dispose === 'function') disposers.push(dispose);
+      return dispose;
+    },
+    locale: { register: () => () => {} },
+    slots: {
+      inject(_name, callback) {
+        return callback();
+      },
+      register() {
+        registrations += 1;
+        return () => {};
+      },
+    },
+    remote: {
+      settings: {
+        describe: () => settings.describe(),
+        mutate: (ns, ops, rev) => settings.mutate(ns, ops, rev),
+      },
+      credentials: { describe: (refs) => credentials.describe(refs) },
+    },
+  };
+
+  try {
+    api.apply(ctx);
+    await settle();
+    assert.equal(registrations, 1);
+    assert.equal(settings.calls.mutate.length, 1);
+    assert.deepEqual(settings.calls.mutate[0].ops, [
+      { op: 'set', path: ['providers', 'opencode-go', 'apiKeyEnv'], value: REFS[1] },
+    ]);
+    assert.equal(settings.calls.mutate[0].rev, 5);
+    assert.deepEqual(credentials.calls.describe, [REFS]);
+  } finally {
+    for (const dispose of disposers) dispose();
+  }
+});
